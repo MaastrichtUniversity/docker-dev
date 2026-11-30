@@ -48,7 +48,20 @@
 #                                never deletes workloads of a bigger
 #                                previous profile.
 #
-# Usage:  k8s/bin/dhdev.sh <externals [git-args...]|pull-external|build [--profile full|minimal] [svc...]|dev-up [--profile full|minimal] [--no-build]|help>
+#                                --proxy [url] (default off; also enabled via
+#                                DHDEV_HTTP_PROXY=<url>): opt-in injection of
+#                                HTTP_PROXY/HTTPS_PROXY/NO_PROXY into the dev
+#                                ConfigMaps for pods that make outbound HTTP(S)
+#                                calls (icat, ires-hnas-um, ires-hnas-azm via
+#                                irods-common-env; sram-sync, mdr,
+#                                admin-tools-backend, help-center-backend),
+#                                for running dev on a remote SSH host behind a
+#                                corporate proxy. Default URL when --proxy is
+#                                given without a value: http://proxy.unimaas.nl:3128.
+#                                Override HTTPS/NO_PROXY via DHDEV_HTTPS_PROXY
+#                                and DHDEV_NO_PROXY.
+#
+# Usage:  k8s/bin/dhdev.sh <externals [git-args...]|pull-external|build [--profile full|minimal] [svc...]|dev-up [--profile full|minimal] [--no-build] [--proxy [url]]|help>
 #
 # Dependencies: minikube and kubectl are checked on every run and installed
 # automatically (user-local, into ~/.local/bin, no sudo) when missing; set
@@ -640,13 +653,50 @@ inject_atlassian_secrets() {
   done
 }
 
+# Opt-in corporate proxy injection for pods that make outbound HTTP(S) calls
+# (same pod set as k8s/overlays/tst/config/: icat, ires-hnas-um, ires-hnas-azm
+# via irods-common.env, plus sram-sync, mdr, admin-tools-backend, and
+# help-center-backend). Default OFF; enabled by --proxy [url] or
+# DHDEV_HTTP_PROXY=<url>. Runs in the caller's shell so
+# dev_overlay_proxy_injected survives for cmd_dev_up.
+inject_proxy_env() {
+  local overlay_dir="$1"
+  local http_proxy_url="${2:-}"
+  local https_proxy_url="${DHDEV_HTTPS_PROXY:-$http_proxy_url}"
+  local no_proxy_list="${DHDEV_NO_PROXY:-localhost,127.0.0.1,local.dh.unimaas.nl,.local.dh.unimaas.nl,.svc.cluster.local}"
+  dev_overlay_proxy_injected=0
+  [ -n "$http_proxy_url" ] || return 0
+
+  local cfg file
+  for cfg in \
+    irods-common.env \
+    sram-sync.env \
+    mdr.env \
+    admin-tools-backend.env \
+    help-center-backend.env
+  do
+    file="$overlay_dir/config/$cfg"
+    if [ ! -f "$file" ]; then
+      log_warn "proxy target config/$cfg not found in staged dev overlay - skipping"
+      continue
+    fi
+    awk '!/^(HTTP_PROXY|HTTPS_PROXY|NO_PROXY)=/' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+    printf 'HTTP_PROXY=%s\nHTTPS_PROXY=%s\nNO_PROXY=%s\n' \
+      "$http_proxy_url" "$https_proxy_url" "$no_proxy_list" >> "$file"
+    log_info "injected proxy env ($http_proxy_url) into $cfg" >&2
+    dev_overlay_proxy_injected=1
+  done
+}
+
 # Writes the kustomize build of the staged dev overlay to $1 (a file the
-# caller passes in). Runs in the main shell so the dev_overlay_injected
-# flag set by inject_atlassian_secrets survives for the caller.
+# caller passes in), optionally injecting pod proxy settings when $2 is set.
+# Runs in the main shell so the dev_overlay_injected /
+# dev_overlay_proxy_injected flags survive for the caller.
 build_dev_overlay() {
-  local out_file="$1" rc=0
+  local out_file="$1" proxy_url="${2:-}" rc=0
   stage_dev_overlay
   inject_atlassian_secrets "$STAGE_DIR/k8s/overlays/dev"
+  inject_proxy_env "$STAGE_DIR/k8s/overlays/dev" "$proxy_url"
   kubectl kustomize "$STAGE_DIR/k8s/overlays/dev" --load-restrictor LoadRestrictionsNone > "$out_file" || rc=$?
   rm -rf "$STAGE_DIR"
   STAGE_DIR=
@@ -656,12 +706,31 @@ build_dev_overlay() {
 cmd_dev_up() {
   local deploy_profile=full
   local do_build=1
+  local proxy_url=${DHDEV_HTTP_PROXY:-}
+  local default_proxy_url="http://proxy.unimaas.nl:3128"
   local -a args=("$@")
   local i=0
   while [ "$i" -lt "${#args[@]}" ]; do
     case "${args[$i]}" in
       --profile) deploy_profile=${args[$((i+1))]:-}; i=$((i+2)) ;;
       --no-build) do_build=0; i=$((i+1)) ;;
+      --proxy)
+        if [ $((i+1)) -lt "${#args[@]}" ] && [[ "${args[$((i+1))]}" != -* ]]; then
+          proxy_url=${args[$((i+1))]}
+          i=$((i+2))
+        else
+          proxy_url=${proxy_url:-$default_proxy_url}
+          i=$((i+1))
+        fi
+        ;;
+      --proxy=*)
+        proxy_url=${args[$i]#--proxy=}
+        if [ -z "$proxy_url" ]; then
+          log_err "--proxy= requires a non-empty URL (or omit '=' to use $default_proxy_url)"
+          exit 1
+        fi
+        i=$((i+1))
+        ;;
       *) log_err "unknown option: ${args[$i]}"; exit 1 ;;
     esac
   done
@@ -768,11 +837,11 @@ cmd_dev_up() {
     cmd_build --profile "$deploy_profile"
   fi
 
-  log_section "applying dev overlay (profile: $deploy_profile)"
+  log_section "applying dev overlay (profile: $deploy_profile${proxy_url:+, proxy: $proxy_url})"
   local build_manifest build
   build_manifest=$(mktemp "${TMPDIR:-/tmp}/dhdev-manifest.XXXXXX")
   trap 'rm -f "${tmp_env:-}" "${build_manifest:-}"' RETURN
-  build_dev_overlay "$build_manifest"
+  build_dev_overlay "$build_manifest" "$proxy_url"
   build=$(<"$build_manifest")
   rm -f "$build_manifest"
   if [ "$deploy_profile" = minimal ]; then
@@ -787,14 +856,31 @@ cmd_dev_up() {
     printf '%s\n' "$build" | kubectl apply -f -
   fi
 
-  if [ "${dev_overlay_injected:-0}" = 1 ]; then
+  if [ "${dev_overlay_injected:-0}" = 1 ] || [ "${dev_overlay_proxy_injected:-0}" = 1 ]; then
     # env is snapshotted into pods at start - roll the consumers so the
-    # injected secrets take effect.
-    log_section "rolling workloads with injected secrets"
-    kubectl -n internal rollout restart deploy/admin-tools-backend
-    kubectl -n public rollout restart deploy/help-center-backend
-    kubectl -n external rollout restart deploy/mdr
-    printf '  %sNOTE:%s irods-secrets-cfg also feeds icat/ires-hnas. Do NOT restart them mid-bootstrap;\n' "$C_YELLOW" "$C_RESET"
+    # injected secrets / proxy env take effect.
+    local roll_reason=""
+    [ "${dev_overlay_injected:-0}" = 1 ] && roll_reason="secrets"
+    if [ "${dev_overlay_proxy_injected:-0}" = 1 ]; then
+      roll_reason="${roll_reason:+$roll_reason + }proxy env"
+    fi
+    log_section "rolling workloads with injected $roll_reason"
+    local -a roll_targets=(
+      "internal deploy/admin-tools-backend"
+      "public deploy/help-center-backend"
+      "external deploy/mdr"
+    )
+    if [ "${dev_overlay_proxy_injected:-0}" = 1 ]; then
+      roll_targets+=("irods deploy/sram-sync")
+    fi
+    local entry ns wl
+    for entry in "${roll_targets[@]}"; do
+      read -r ns wl <<< "$entry"
+      if kubectl -n "$ns" get "$wl" >/dev/null 2>&1; then
+        kubectl -n "$ns" rollout restart "$wl"
+      fi
+    done
+    printf '  %sNOTE:%s irods-secrets-cfg / irods-common-env also feed icat/ires-hnas. Do NOT restart them mid-bootstrap;\n' "$C_YELLOW" "$C_RESET"
     printf '        once iRODS is up:\n'
     printf '        %skubectl -n irods rollout restart statefulset/icat statefulset/ires-hnas-um statefulset/ires-hnas-azm%s\n' "$C_CYAN" "$C_RESET"
   fi
@@ -841,7 +927,7 @@ case "${1:-help}" in
   build)         shift; cmd_build "$@" ;;
   dev-up)        shift; cmd_dev_up "$@" ;;
   help|-h|--help)
-    sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^# Usage:/p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *) log_err "unknown command: $1 (try: externals, pull-external, build, dev-up, help)"; exit 1 ;;
 esac
