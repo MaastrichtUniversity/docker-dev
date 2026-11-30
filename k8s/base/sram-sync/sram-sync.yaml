@@ -19,6 +19,7 @@ spec:
         app.kubernetes.io/name: sram-sync
         app.kubernetes.io/part-of: datahub
     spec:
+      serviceAccountName: icat-readiness-watcher
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: registry-credentials
@@ -29,8 +30,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        # iCAT (incl. its dev mock env) must be accepting connections before
-        # sram-sync starts its scheduled loop; waits up to an hour like ires.
+        # Wait until icat-0 reports Ready=True in the Kubernetes API (driven by
+        # icat-0's /dh_is_ready.sh startupProbe/readinessProbe), rather than a
+        # raw TCP check on :1247 which succeeds mid-bootstrap. Waits up to 1h.
         - name: wait-icat
           # same image as the main container (kustomize rewrites both)
           image: registry.prod.dh.unimaas.nl/docker-dev/sram-sync:latest
@@ -39,23 +41,48 @@ spec:
             - -u
             - -c
             - |
-              import os, socket, sys, time
-              host = os.environ.get("IRODS_HOST", "icat.irods.svc.cluster.local")
-              port = int(os.environ.get("IRODS_PORT", "1247"))
+              import json, os, ssl, sys, time, urllib.error, urllib.request
+              sa_dir = "/var/run/secrets/kubernetes.io/serviceaccount"
+              with open(f"{sa_dir}/namespace") as f:
+                  ns = f.read().strip()
+              host = os.environ["KUBERNETES_SERVICE_HOST"]
+              if ":" in host:
+                  host = f"[{host}]"
+              port = os.environ["KUBERNETES_SERVICE_PORT"]
+              url = f"https://{host}:{port}/api/v1/namespaces/{ns}/pods/icat-0"
+              ssl_ctx = ssl.create_default_context(cafile=f"{sa_dir}/ca.crt")
+              opener = urllib.request.build_opener(
+                  urllib.request.ProxyHandler({}),
+                  urllib.request.HTTPSHandler(context=ssl_ctx),
+              )
               deadline = time.monotonic() + 3600
-              print(f"INFO: waiting for iCAT at {host}:{port} (timeout 3600s)...")
-              while time.monotonic() < deadline:
+              while True:
                   try:
-                      with socket.create_connection((host, port), timeout=5):
-                          print(f"INFO: iCAT is reachable at {host}:{port}")
+                      with open(f"{sa_dir}/token") as f:
+                          token = f.read().strip()
+                      req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+                      with opener.open(req, timeout=10) as resp:
+                          pod = json.load(resp)
+                      meta = pod.get("metadata") or {}
+                      status = pod.get("status") or {}
+                      ready = any(
+                          c.get("type") == "Ready" and c.get("status") == "True"
+                          for c in (status.get("conditions") or [])
+                      )
+                      if not meta.get("deletionTimestamp") and status.get("phase") == "Running" and ready:
+                          print("iCAT is Done.")
                           sys.exit(0)
-                  except OSError:
-                      time.sleep(5)
-              print(f"ERROR: timed out waiting for iCAT at {host}:{port}", file=sys.stderr)
-              sys.exit(1)
-          envFrom:
-            - configMapRef:
-                name: sram-sync-env
+                  except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+                      print(f"INFO: iCAT pod check failed: {exc}", file=sys.stderr)
+                  if time.monotonic() >= deadline:
+                      print("ERROR: timed out waiting for icat-0 to become Ready", file=sys.stderr)
+                      sys.exit(1)
+                  print("Waiting for iCAT, sleeping 10")
+                  time.sleep(10)
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           resources:
             requests:
               cpu: 50m
@@ -96,3 +123,21 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 15
             failureThreshold: 10
+      volumes:
+        - name: kube-api-access
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace

@@ -1,0 +1,55 @@
+# Least-privilege RBAC for pods in the `irods` namespace (ires-hnas-um,
+# ires-hnas-azm, sram-sync) whose `wait-icat` init container polls the
+# Kubernetes API until `icat-0` reports Ready=True.
+#
+# Because `icat-0`'s startupProbe and readinessProbe execute `/dh_is_ready.sh`,
+# waiting for `Ready=True` guarantees iCAT's full bootstrap (including the dev
+# mock setup) has completed -- unlike a TCP check on :1247, which succeeds as
+# soon as irodsServer starts listening mid-bootstrap.
+#
+# Consumers keep `automountServiceAccountToken: false` and mount a projected
+# token ONLY into the `wait-icat` init container so main containers have no
+# Kubernetes API access.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: icat-readiness-watcher
+  namespace: irods
+  labels:
+    app.kubernetes.io/name: icat-readiness-watcher
+    app.kubernetes.io/part-of: datahub
+    app.kubernetes.io/component: irods
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: icat-readiness-watcher
+  namespace: irods
+  labels:
+    app.kubernetes.io/name: icat-readiness-watcher
+    app.kubernetes.io/part-of: datahub
+    app.kubernetes.io/component: irods
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["icat-0"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: icat-readiness-watcher
+  namespace: irods
+  labels:
+    app.kubernetes.io/name: icat-readiness-watcher
+    app.kubernetes.io/part-of: datahub
+    app.kubernetes.io/component: irods
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: icat-readiness-watcher
+subjects:
+  - kind: ServiceAccount
+    name: icat-readiness-watcher
+    namespace: irods

@@ -24,6 +24,7 @@ spec:
         app.kubernetes.io/part-of: datahub
         app.kubernetes.io/component: irods
     spec:
+      serviceAccountName: icat-readiness-watcher
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: registry-credentials
@@ -63,6 +64,9 @@ spec:
           volumeMounts:
             - name: dshm
               mountPath: /dev/shm
+        # Wait until icat-0 reports Ready=True in the Kubernetes API (driven by
+        # icat-0's /dh_is_ready.sh startupProbe/readinessProbe), rather than a
+        # raw TCP check on :1247 which succeeds mid-bootstrap. Waits up to 1h.
         - name: wait-icat
           # same image as the main container (kustomize rewrites both)
           image: registry.prod.dh.unimaas.nl/docker-dev/ires-hnas:latest
@@ -76,13 +80,39 @@ spec:
                 mkdir -p /vault-pvc/.etc-irods
                 cp -a /etc/irods/. /vault-pvc/.etc-irods/ && cp -a /var/lib/irods/. /vault-pvc/ && cp -a /var/lib/irods/scripts/setup_irods.py /vault-pvc/scripts/setup_irods.py.orig && chown -R 999:999 /vault-pvc || exit 1
               fi
-              dockerize -wait tcp://${ENV_IRODS_ICAT_HOST:-icat.irods.svc.cluster.local}:1247 -timeout 3600s
-          envFrom:
-            - configMapRef:
-                name: irods-common-env
+              sa_dir=/var/run/secrets/kubernetes.io/serviceaccount
+              ns=$(cat "${sa_dir}/namespace")
+              api_host="${KUBERNETES_SERVICE_HOST}"
+              [[ "${api_host}" == *:* ]] && api_host="[${api_host}]"
+              url="https://${api_host}:${KUBERNETES_SERVICE_PORT}/api/v1/namespaces/${ns}/pods/icat-0"
+              deadline=$((SECONDS + 3600))
+              icat_ready() {
+                local token body
+                token=$(cat "${sa_dir}/token")
+                body=$(curl -fsS --noproxy '*' --max-time 10 \
+                  --cacert "${sa_dir}/ca.crt" \
+                  -H "Authorization: Bearer ${token}" \
+                  "${url}" 2>&1) || {
+                  echo "INFO: iCAT pod check failed: ${body}" >&2
+                  return 1
+                }
+                jq -e '(.metadata.deletionTimestamp == null) and (.status.phase == "Running") and any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null <<< "${body}"
+              }
+              until icat_ready; do
+                if [ "${SECONDS}" -ge "${deadline}" ]; then
+                  echo "ERROR: timed out waiting for icat-0 to become Ready" >&2
+                  exit 1
+                fi
+                echo "Waiting for iCAT, sleeping 10"
+                sleep 10
+              done
+              echo "iCAT is Done."
           volumeMounts:
             - name: vault
               mountPath: /vault-pvc
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
         - name: install-ruleset
           image: registry.prod.dh.unimaas.nl/docker-dev/ires-hnas:latest
           command:
@@ -282,6 +312,24 @@ spec:
           configMap:
             name: irods-helpers
             defaultMode: 0755
+        # Keep after `zones` (index 5) so dev overlay JSON patch stays valid.
+        - name: kube-api-access
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
   volumeClaimTemplates:
     - metadata:
         name: vault

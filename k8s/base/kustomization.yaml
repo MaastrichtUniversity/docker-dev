@@ -17,6 +17,7 @@ resources:
   - irods-db/statefulset.yaml
   - icat/service.yaml
   - icat/statefulset.yaml
+  - icat/wait-rbac.yaml
   - ires-hnas-um/service.yaml
   - ires-hnas-um/statefulset.yaml
   - ires-hnas-azm/service.yaml
