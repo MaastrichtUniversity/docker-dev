@@ -39,6 +39,17 @@ else
     echo "INFO: It seems to be the first time this bootstrap_irods.sh is run against iCAT DB. Will continue running"
 fi
 
+# Protect the iRODS built-in 'public' group from sram-sync. In the dev stack
+# sram-sync runs (with DELETE_GROUPS=True) while this script is still executing:
+# it deletes groups that are not in the dev LDAP mock and lack the ldapSync=false
+# AVU (which this script only writes at the very end, and only for the groups
+# listed in nonSyncGroups). Without this, 'public' can be deleted mid-bootstrap,
+# which breaks `iadmin mkuser`: the iRODS core acCreateUser policy adds every new
+# user to the 'public' group (msiAddUserToGroup("public") -> CAT_INVALID_GROUP
+# when the group does not exist). 'public' is added here (instead of in
+# nonSyncGroups below) so it is protected before any user is created.
+imeta add -u public ldapSync false
+
 
 ############
 ## Resources
@@ -184,8 +195,9 @@ imeta add -u "pvanschay2" "specialty" "data-steward"
 imeta add -u "opalmen" "specialty" "data-steward"
 
 # Add AVU on groups that should not be synced from LDAP
+# (note: 'public' is protected earlier in this script, before users are created)
 iadmin mkgroup rodsadmin
-nonSyncGroups="rodsadmin DH-ingest public DH-project-admins"
+nonSyncGroups="rodsadmin DH-ingest DH-project-admins"
 for group in $nonSyncGroups; do
     imeta add -u "${group}" ldapSync false
 done
