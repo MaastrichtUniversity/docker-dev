@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Day-2 helper for the k8s dev overlay on a local minikube cluster.
 #
-#   k8s/bin/dhdev.sh externals   one-time (and refresh): create externals/
-#                                at the repo root and clone/pull the app
-#                                repos (same list as the compose repo's
-#                                rit.sh). Also checks for the SURF
-#                                credentials the dev overlay embeds for
-#                                epicpid - those are NOT in the public
-#                                epicpid-microservice repo and must be
-#                                placed manually (the script says where).
+#   k8s/bin/dhdev.sh externals [git-args...]
+#                                Without extra args: create externals/ at
+#                                the repo root, clone/pull the app repos,
+#                                and check for the SURF credentials the dev
+#                                overlay embeds for epicpid (not in the
+#                                public repo - must be placed manually).
+#                                With extra git args (e.g. checkout 2027.1,
+#                                status, branch, pull --rebase, clone):
+#                                run that git command across every repo in
+#                                externals/ (replaces rit.sh / lib-dh.sh).
 #
 #   k8s/bin/dhdev.sh pull-external
 #                                pull the upstream external images (postgres,
@@ -45,7 +47,7 @@
 #                                never deletes workloads of a bigger
 #                                previous profile.
 #
-# Usage:  k8s/bin/dhdev.sh <externals|pull-external|build [--profile full|minimal] [svc...]|dev-up [--profile full|minimal] [--no-build]|help>
+# Usage:  k8s/bin/dhdev.sh <externals [git-args...]|pull-external|build [--profile full|minimal] [svc...]|dev-up [--profile full|minimal] [--no-build]|help>
 #
 # Dependencies: minikube and kubectl are checked on every run and installed
 # automatically (user-local, into ~/.local/bin, no sudo) when missing; set
@@ -179,8 +181,9 @@ dh-home https://github.com/MaastrichtUniversity/dh-home
 dh-mdr-home https://github.com/MaastrichtUniversity/dh-mdr-home"
 
 cmd_externals() {
-  local fail=0
-  while read -r name url; do
+  ensure_deps git || exit 1
+  local fail=0 name url
+  while read -r name url <&3; do
     [ -z "$name" ] && continue
     if [ -d "$EXTERNALS_DIR/$name/.git" ]; then
       if git -C "$EXTERNALS_DIR/$name" pull --ff-only --quiet 2>/dev/null; then
@@ -195,7 +198,7 @@ cmd_externals() {
         fail=1
       }
     fi
-  done <<< "$EXTERNALS"
+  done 3<<< "$EXTERNALS"
 
   # The dev overlay embeds these SURF files for the epicpid credentials
   # Secret; they are untracked in the public epicpid-microservice repo, so
@@ -223,6 +226,51 @@ EOF
   [ "$fail" = 1 ] && return 1
   [ "$missing" = 1 ] && return 1
   return 0
+}
+
+# Standalone git runner across all external repos (replaces lib-dh.sh's
+# run_repo_action). Passes extra git args verbatim to each repo, e.g.:
+#   k8s/bin/dhdev.sh externals checkout 2027.1
+#   k8s/bin/dhdev.sh externals status -sb
+#   k8s/bin/dhdev.sh externals pull --rebase
+#   k8s/bin/dhdev.sh externals clone
+cmd_externals_git() {
+  if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<EOF
+Usage: $(basename "$0") externals [<git-subcommand> [args...]]
+  (no args)              clone missing externals, pull --ff-only existing, check SURF certs
+  checkout <ref>         checkout a branch/tag/ref across all externals
+  clone [git-args...]    clone any missing externals
+  <git-cmd> [args...]    run any git command (status, branch, fetch, pull, diff, ...) across all externals
+EOF
+    return 0
+  fi
+
+  ensure_deps git || exit 1
+  local fail=0 name url
+  while read -r name url <&3; do
+    [ -z "$name" ] && continue
+    echo "==> externals/$name"
+    if [ "$1" = "clone" ]; then
+      if [ -d "$EXTERNALS_DIR/$name/.git" ]; then
+        echo "    already cloned, skipping"
+      elif ! git clone "${@:2}" "$url" "$EXTERNALS_DIR/$name"; then
+        echo "    WARNING: git clone failed for $name" >&2
+        fail=1
+      fi
+    else
+      if [ ! -d "$EXTERNALS_DIR/$name/.git" ]; then
+        echo "    WARNING: $EXTERNALS_DIR/$name is not cloned yet (run '$(basename "$0") externals' first)" >&2
+        fail=1
+        continue
+      fi
+      if ! git -C "$EXTERNALS_DIR/$name" "$@"; then
+        echo "    WARNING: git $* failed for $name" >&2
+        fail=1
+      fi
+    fi
+  done 3<<< "$EXTERNALS"
+  return "$fail"
 }
 
 # minikube start's --cpus/--memory/--disk-size only apply when the profile
@@ -734,12 +782,19 @@ EOF
 }
 
 case "${1:-help}" in
-  externals)     cmd_externals ;;
+  externals)
+    shift
+    if [ "$#" -gt 0 ]; then
+      cmd_externals_git "$@"
+    else
+      cmd_externals
+    fi
+    ;;
   pull-external) cmd_pull_external ;;
   build)         shift; cmd_build "$@" ;;
   dev-up)        shift; cmd_dev_up "$@" ;;
   help|-h|--help)
-    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *) echo "unknown command: $1 (try: externals, pull-external, build, dev-up, help)" >&2; exit 1 ;;
 esac
