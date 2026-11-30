@@ -26,7 +26,8 @@
 #                                --profile <full|minimal> [service...].
 #
 #   k8s/bin/dhdev.sh dev-up      spin up / refresh the dev overlay on
-#                                local minikube: externals check, minikube
+#                                local minikube: externals check, iRODS dev
+#                                TLS cert generation (if missing), minikube
 #                                (4 CPU / 8Gi / 80Gi), external image pulls +
 #                                local image build (skip with --no-build),
 #                                loadbalancer addon, Traefik with Gateway API
@@ -64,6 +65,36 @@ SURF_DIR=$EXTERNALS_DIR/epicpid-microservice/credentials
 SURF_FILES="305_21_T12996_USER01_UM_privkey.pem
 305_21_T12996_USER01_UM_certificate_only.pem"
 
+# --- terminal formatting (TTY-aware, respects NO_COLOR / FORCE_COLOR) --------
+if { [ -t 1 ] || [ "${FORCE_COLOR:-0}" = "1" ]; } && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_RED=$'\033[31m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+  C_BLUE=$'\033[34m'
+  C_CYAN=$'\033[36m'
+else
+  C_RESET='' C_BOLD='' C_DIM='' C_RED='' C_GREEN='' C_YELLOW='' C_BLUE='' C_CYAN=''
+fi
+
+log_section() {
+  local title="$1"
+  local pad=$(( 56 - ${#title} ))
+  local rule=''
+  if [ "$pad" -gt 0 ]; then
+    printf -v rule '%*s' "$pad" ''
+    rule=${rule// /─}
+  fi
+  printf '\n%s%s── %s %s%s%s\n' "$C_BOLD" "$C_CYAN" "$title" "$C_DIM" "$rule" "$C_RESET"
+}
+log_step() { printf '%s%s▸%s %s%s%s\n' "$C_BOLD" "$C_BLUE" "$C_RESET" "$C_BOLD" "$1" "$C_RESET"; }
+log_ok()   { printf '  %s%s✓%s %s\n' "$C_BOLD" "$C_GREEN" "$C_RESET" "$1"; }
+log_info() { printf '  %s· %s%s\n' "$C_DIM" "$1" "$C_RESET"; }
+log_warn() { printf '  %s%s⚠ WARNING:%s %s\n' "$C_BOLD" "$C_YELLOW" "$C_RESET" "$1" >&2; }
+log_err()  { printf '  %s%s✖ ERROR:%s %s\n' "$C_BOLD" "$C_RED" "$C_RESET" "$1" >&2; }
+
 # --- dependency checks / installs --------------------------------------------
 # dhdev does not install system packages. What it CAN install without root
 # are the minikube and kubectl single binaries (into $DHDEV_BIN_DIR, default
@@ -74,7 +105,7 @@ SURF_FILES="305_21_T12996_USER01_UM_privkey.pem
 _http_get() {
   if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"
   elif command -v wget >/dev/null 2>&1; then wget -qO- "$1"
-  else echo "    $0: need curl or wget to download $1" >&2; return 1; fi
+  else log_err "need curl or wget to download $1"; return 1; fi
 }
 
 _install_tool() {
@@ -83,15 +114,15 @@ _install_tool() {
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;
-    *) echo "    $0: unsupported architecture: $(uname -m)" >&2; return 1 ;;
+    *) log_err "unsupported architecture: $(uname -m)"; return 1 ;;
   esac
-  case "$os" in linux|darwin) ;; *) echo "    $0: unsupported OS: $os" >&2; return 1 ;; esac
+  case "$os" in linux|darwin) ;; *) log_err "unsupported OS: $os"; return 1 ;; esac
   mkdir -p "$dest" || return 1
   case "$tool" in
     minikube)
       ver=$(_http_get "https://api.github.com/repos/kubernetes/minikube/releases/latest" 2>/dev/null \
         | grep -oE '"tag_name":\s*"v[0-9]+\.[0-9]+\.[0-9]+"' | head -1 | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+')
-      [ -n "$ver" ] || { echo "    $0: could not determine the latest minikube release" >&2; return 1; }
+      [ -n "$ver" ] || { log_err "could not determine the latest minikube release"; return 1; }
       url="https://github.com/kubernetes/minikube/releases/download/${ver}/minikube-${os}-${arch}.tar.gz"
       # the binary sits top-level in older releases and under out/ in newer
       # ones (e.g. out/minikube-linux-amd64) - extract and find it
@@ -99,18 +130,18 @@ _install_tool() {
       tmpd=$(mktemp -d) || return 1
       _http_get "$url" | tar -xz -C "$tmpd" || { rm -rf "$tmpd"; return 1; }
       bin=$(find "$tmpd" -type f -name 'minikube*' ! -name '*.sha256' | head -1)
-      [ -n "$bin" ] || { echo "    $0: minikube binary not found in the archive" >&2; rm -rf "$tmpd"; return 1; }
+      [ -n "$bin" ] || { log_err "minikube binary not found in the archive"; rm -rf "$tmpd"; return 1; }
       mv "$bin" "$dest/minikube" && rm -rf "$tmpd"
       ;;
     kubectl)
       # dl.k8s.io/stable.txt is gone; the latest tag comes from the GitHub release
       ver=$(_http_get "https://api.github.com/repos/kubernetes/kubernetes/releases/latest" 2>/dev/null \
         | grep -oE '"tag_name":\s*"v[0-9]+\.[0-9]+\.[0-9]+"' | head -1 | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+')
-      [ -n "$ver" ] || { echo "    $0: could not determine the latest kubernetes release" >&2; return 1; }
+      [ -n "$ver" ] || { log_err "could not determine the latest kubernetes release"; return 1; }
       url="https://dl.k8s.io/${ver}/bin/${os}/${arch}/kubectl"
       _http_get "$url" > "$dest/kubectl" || return 1
       ;;
-    *) echo "    $0: no auto-install for '$tool'" >&2; return 1 ;;
+    *) log_err "no auto-install for '$tool'"; return 1 ;;
   esac
   chmod +x "$dest/$tool" || return 1
   # version-check without a cluster: minikube 'version' is standalone;
@@ -118,10 +149,10 @@ _install_tool() {
   local ver_cmd="$dest/$tool version"
   [ "$tool" = kubectl ] && ver_cmd="$dest/$tool version --client"
   if ! $ver_cmd >/dev/null 2>&1; then
-    echo "    $0: installed $tool binary failed its version check - removing it" >&2
+    log_err "installed $tool binary failed its version check - removing it"
     rm -f "$dest/$tool"; return 1
   fi
-  echo "    installed $tool $ver -> $dest"
+  log_ok "installed $tool $ver -> $dest"
 }
 
 # ensure_deps TOOL...: verify the given tools are available. minikube and
@@ -134,29 +165,29 @@ ensure_deps() {
     case "$tool" in
       minikube|kubectl)
         if [ "${DHDEV_NO_INSTALL:-0}" = "1" ]; then
-          echo "    MISSING: $tool (auto-install disabled by DHDEV_NO_INSTALL=1)" >&2
+          log_err "MISSING: $tool (auto-install disabled by DHDEV_NO_INSTALL=1)"
           ok=1; continue
         fi
-        echo "==> $tool not found - installing to $dest (no sudo needed)"
+        log_step "$tool not found - installing to $dest (no sudo needed)"
         _install_tool "$tool" "$dest" || ok=1
         ;;
       *)
         case "$tool" in
-          docker) echo "    MISSING: docker - install Docker Engine/CLI for your OS first (no auto-install)" >&2 ;;
-          git)    echo "    MISSING: git - install it with your package manager first (no auto-install)" >&2 ;;
-          *)      echo "    MISSING: $tool - install it first (no auto-install)" >&2 ;;
+          docker) log_err "MISSING: docker - install Docker Engine/CLI for your OS first (no auto-install)" ;;
+          git)    log_err "MISSING: git - install it with your package manager first (no auto-install)" ;;
+          *)      log_err "MISSING: $tool - install it first (no auto-install)" ;;
         esac
         ok=1 ;;
     esac
   done
   if [ "$ok" = 1 ]; then
-    echo "    Fix the missing tools above and re-run '$(basename "$0").'" >&2
+    log_err "Fix the missing tools above and re-run '$(basename "$0")'."
     return 1
   fi
   # make this run see the freshly installed binaries
   if [ -d "$dest" ] && [[ ":$PATH:" != *":$dest:"* ]]; then
     export PATH="$dest:$PATH"
-    echo "    note: $dest was added to PATH for this run; add it to your shell profile to use the tools outside this script"
+    log_info "added $dest to PATH for this run; add it to your shell profile to use the tools outside this script"
   fi
   return 0
 }
@@ -187,14 +218,14 @@ cmd_externals() {
     [ -z "$name" ] && continue
     if [ -d "$EXTERNALS_DIR/$name/.git" ]; then
       if git -C "$EXTERNALS_DIR/$name" pull --ff-only --quiet 2>/dev/null; then
-        echo "  pull   $name"
+        printf '  %s%s✓ pull %s  %s\n' "$C_BOLD" "$C_GREEN" "$C_RESET" "$name"
       else
-        echo "  WARNING: $name - pull failed (dirty tree or no upstream), keeping as-is" >&2
+        log_warn "$name - pull failed (dirty tree or no upstream), keeping as-is"
       fi
     else
-      echo "  clone  $name"
+      printf '  %s%s+ clone%s  %s\n' "$C_BOLD" "$C_CYAN" "$C_RESET" "$name"
       git clone --quiet "$url" "$EXTERNALS_DIR/$name" || {
-        echo "  ERROR: clone of $url failed" >&2
+        log_err "clone of $url failed"
         fail=1
       }
     fi
@@ -207,21 +238,16 @@ cmd_externals() {
   for f in $SURF_FILES; do
     if [ ! -f "$SURF_DIR/$f" ]; then
       missing=1
-      echo "  MISSING: $SURF_DIR/$f" >&2
+      log_err "MISSING: $SURF_DIR/$f"
     fi
   done
   if [ "$missing" = 1 ]; then
-    cat >&2 <<'EOF'
-
-The SURF credentials for epicpid are NOT committed in the public
-epicpid-microservice repo, so a fresh clone lacks them. Copy them from an
-existing checkout, e.g. your compose tree:
-
-  cp <compose-tree>/externals/epicpid-microservice/credentials/*.pem \
-     externals/epicpid-microservice/credentials/
-
-(They must exist before the dev overlay can be built.)
-EOF
+    printf '\n%sThe SURF credentials for epicpid are NOT committed in the public\n' "$C_YELLOW" >&2
+    printf 'epicpid-microservice repo, so a fresh clone lacks them. Copy them from an\n' >&2
+    printf 'existing checkout, e.g. your compose tree:%s\n\n' "$C_RESET" >&2
+    printf '  %scp <compose-tree>/externals/epicpid-microservice/credentials/*.pem \\\n' "$C_CYAN" >&2
+    printf '     externals/epicpid-microservice/credentials/%s\n\n' "$C_RESET" >&2
+    printf '%s(They must exist before the dev overlay can be built.)%s\n' "$C_DIM" "$C_RESET" >&2
   fi
   [ "$fail" = 1 ] && return 1
   [ "$missing" = 1 ] && return 1
@@ -236,13 +262,11 @@ EOF
 #   k8s/bin/dhdev.sh externals clone
 cmd_externals_git() {
   if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-    cat <<EOF
-Usage: $(basename "$0") externals [<git-subcommand> [args...]]
-  (no args)              clone missing externals, pull --ff-only existing, check SURF certs
-  checkout <ref>         checkout a branch/tag/ref across all externals
-  clone [git-args...]    clone any missing externals
-  <git-cmd> [args...]    run any git command (status, branch, fetch, pull, diff, ...) across all externals
-EOF
+    printf '%sUsage:%s %s externals [<git-subcommand> [args...]]\n' "$C_BOLD" "$C_RESET" "$(basename "$0")"
+    printf '  %s(no args)%s              clone missing externals, pull --ff-only existing, check SURF certs\n' "$C_CYAN" "$C_RESET"
+    printf '  %scheckout <ref>%s         checkout a branch/tag/ref across all externals\n' "$C_CYAN" "$C_RESET"
+    printf '  %sclone [git-args...]%s    clone any missing externals\n' "$C_CYAN" "$C_RESET"
+    printf '  %s<git-cmd> [args...]%s    run any git command (status, branch, fetch, pull, diff, ...) across all externals\n' "$C_CYAN" "$C_RESET"
     return 0
   fi
 
@@ -250,27 +274,55 @@ EOF
   local fail=0 name url
   while read -r name url <&3; do
     [ -z "$name" ] && continue
-    echo "==> externals/$name"
+    log_step "externals/$name"
     if [ "$1" = "clone" ]; then
       if [ -d "$EXTERNALS_DIR/$name/.git" ]; then
-        echo "    already cloned, skipping"
+        log_info "already cloned, skipping"
       elif ! git clone "${@:2}" "$url" "$EXTERNALS_DIR/$name"; then
-        echo "    WARNING: git clone failed for $name" >&2
+        log_warn "git clone failed for $name"
         fail=1
       fi
     else
       if [ ! -d "$EXTERNALS_DIR/$name/.git" ]; then
-        echo "    WARNING: $EXTERNALS_DIR/$name is not cloned yet (run '$(basename "$0") externals' first)" >&2
+        log_warn "$EXTERNALS_DIR/$name is not cloned yet (run '$(basename "$0") externals' first)"
         fail=1
         continue
       fi
       if ! git -C "$EXTERNALS_DIR/$name" "$@"; then
-        echo "    WARNING: git $* failed for $name" >&2
+        log_warn "git $* failed for $name"
         fail=1
       fi
     fi
   done 3<<< "$EXTERNALS"
   return "$fail"
+}
+
+# Ensure the k8s dev iRODS TLS certs exist before building images (which bake
+# ca.pem into client images) or applying the dev overlay. Root .gitignore
+# excludes *.crt/*.key, so a fresh clone only has ca.pem + dhparams.pem.
+ensure_irods_tls() {
+  local cert_dir=$REPO_ROOT/irods/k8s-ssl-certs
+  local missing=0 f
+  for f in \
+    ca.pem dhparams.pem \
+    icat.crt icat.key \
+    ires-hnas-um.crt ires-hnas-um.key \
+    ires-hnas-azm.crt ires-hnas-azm.key \
+    garage1.crt garage1.key \
+    garage2.crt garage2.key
+  do
+    if [ ! -f "$cert_dir/$f" ]; then
+      missing=1
+      break
+    fi
+  done
+  if [ "$missing" = 1 ]; then
+    log_section "iRODS dev TLS certs"
+    log_info "missing cert files in irods/k8s-ssl-certs/ - running gen-irods-tls.sh"
+    ensure_deps openssl || exit 1
+    "$SCRIPT_DIR/gen-irods-tls.sh" "$cert_dir"
+    log_ok "generated iRODS dev TLS certs"
+  fi
 }
 
 # minikube start's --cpus/--memory/--disk-size only apply when the profile
@@ -287,15 +339,10 @@ check_minikube_size() {
   local cpus mem disk
   read -r cpus mem disk <<< "$spec"
   if [ "${cpus:-0}" -lt 4 ] || [ "${mem:-0}" -lt 8192 ] || [ "${disk:-0}" -lt 81920 ]; then
-    cat >&2 <<EOF
-minikube profile '$profile' is ${cpus} CPU / ${mem}Mi / $(( ${disk:-0} / 1024 ))Gi, but the
-dev overlay needs at least 4 CPU / 8192Mi / 80Gi (sum of pod requests:
-2.45 CPU / 6Gi). 'start' does not resize an existing profile, so delete it
-and re-run:
-
-  minikube delete
-  k8s/bin/dhdev.sh dev-up
-EOF
+    log_err "minikube profile '$profile' is ${cpus} CPU / ${mem}Mi / $(( ${disk:-0} / 1024 ))Gi, but the dev overlay needs at least 4 CPU / 8192Mi / 80Gi (sum of pod requests: 2.45 CPU / 6Gi)."
+    printf "  'start' does not resize an existing profile, so delete it and re-run:\n\n" >&2
+    printf '    %sminikube delete%s\n' "$C_CYAN" "$C_RESET" >&2
+    printf '    %sk8s/bin/dhdev.sh dev-up%s\n' "$C_CYAN" "$C_RESET" >&2
     exit 1
   fi
 }
@@ -305,7 +352,7 @@ cmd_pull_external() {
 
   local profile=${MINIKUBE_PROFILE:-minikube}
   if ! minikube -p "$profile" ip >/dev/null 2>&1; then
-    echo "minikube profile '$profile' is not running; start it or run '$0 dev-up' first." >&2
+    log_err "minikube profile '$profile' is not running; start it or run '$0 dev-up' first."
     exit 1
   fi
 
@@ -314,29 +361,29 @@ cmd_pull_external() {
 
     # Make sure we're using Minikube's Docker daemon
     if ! docker info 2>/dev/null | grep -q "minikube"; then
-      echo "Error: Not connected to Minikube's Docker daemon!" >&2
-      echo "Please run: eval \$(minikube -p $profile docker-env)" >&2
+      log_err "Not connected to Minikube's Docker daemon!"
+      log_info "Please run: eval \$(minikube -p $profile docker-env)" >&2
       exit 1
     fi
 
-    echo "==> pulling external images into minikube's Docker daemon..."
+    log_section "pulling external images (minikube Docker)"
 
-    echo "Pulling PostgreSQL image (irods-db, mdr-db, admin-tools-db)..."
+    log_step "PostgreSQL (irods-db, mdr-db, admin-tools-db)"
     docker pull postgres:17.10-alpine
 
-    echo "Pulling Garage image (garage1, garage2, garage-setup)..."
+    log_step "Garage (garage1, garage2, garage-setup)"
     docker pull dxflrs/garage:v2.3.0
 
-    echo "Pulling OpenLDAP image (ldap)..."
+    log_step "OpenLDAP (ldap)"
     docker pull osixia/openldap:1.3.0
 
-    echo "Pulling Nginx image (garage1-s3-tls, garage2-s3-tls)..."
+    log_step "Nginx (garage1-s3-tls, garage2-s3-tls)"
     docker pull nginx:alpine
 
-    echo "Pulling Traefik image (Gateway API controller)..."
+    log_step "Traefik (Gateway API controller)"
     docker pull traefik:v3.7
 
-    echo "All external images have been pulled into Minikube's Docker daemon."
+    log_ok "all external images pulled into minikube's Docker daemon"
   )
 }
 
@@ -357,7 +404,7 @@ bake_k8s_sources() {
   }
 
   if _wants_bake epicpid; then
-    echo "==> baking source into $reg/docker-dev/epicpid:$tag"
+    log_step "baking source into $reg/docker-dev/epicpid:$tag"
     docker build -t "$reg/docker-dev/epicpid:$tag" -f - "$REPO_ROOT/externals/epicpid-microservice" <<EOF
 FROM $reg/docker-dev/epicpid:$tag
 COPY EPICMicroservice.py /opt/app/EPICMicroservice.py
@@ -366,7 +413,7 @@ EOF
   fi
 
   if _wants_bake sram-sync; then
-    echo "==> baking source into $reg/docker-dev/sram-sync:$tag"
+    log_step "baking source into $reg/docker-dev/sram-sync:$tag"
     # Install irods-rule-wrapper from the local externals checkout into the
     # image (replaces the compose bind-mount / upstream pip install).
     local sram_stage
@@ -385,7 +432,7 @@ EOF
   fi
 
   if _wants_bake faker; then
-    echo "==> baking source into $reg/docker-dev/faker:$tag"
+    log_step "baking source into $reg/docker-dev/faker:$tag"
     docker build -t "$reg/docker-dev/faker:$tag" -f - "$REPO_ROOT/externals/dh-faker" <<EOF
 FROM $reg/docker-dev/faker:$tag
 COPY *.py *.ini /opt/
@@ -394,7 +441,7 @@ EOF
   fi
 
   if _wants_bake mdr; then
-    echo "==> baking irods-rule-wrapper and dhpythonirodsutils into $reg/docker-dev/mdr:$tag"
+    log_step "baking irods-rule-wrapper and dhpythonirodsutils into $reg/docker-dev/mdr:$tag"
     local mdr_stage
     mdr_stage=$(mktemp -d)
     mkdir -p "$mdr_stage/irods-rule-wrapper" "$mdr_stage/dhpythonirodsutils"
@@ -417,7 +464,7 @@ EOF
     local client_img
     for client_img in sram-sync faker mdr admin-tools-backend davrods davrods-upload; do
       if _wants_bake "$client_img"; then
-        echo "==> baking k8s iRODS CA into $reg/docker-dev/$client_img:$tag"
+        log_step "baking k8s iRODS CA into $reg/docker-dev/$client_img:$tag"
         docker build -t "$reg/docker-dev/$client_img:$tag" -f - "$REPO_ROOT/irods/k8s-ssl-certs" <<EOF
 FROM $reg/docker-dev/$client_img:$tag
 USER root
@@ -463,7 +510,7 @@ PY
     local img
     for img in icat ires-hnas; do
       if _wants_bake "$img"; then
-        echo "==> baking /rules, /helpers, and offline /opt/rules-wheels into $reg/docker-dev/$img:$tag"
+        log_step "baking /rules, /helpers, and offline /opt/rules-wheels into $reg/docker-dev/$img:$tag"
         docker build -t "$reg/docker-dev/$img:$tag" -f - "$stage" <<EOF
 FROM $reg/docker-dev/$img:$tag
 COPY --chown=irods:irods rules/ /rules/
@@ -491,20 +538,22 @@ cmd_build() {
   done
   case "$deploy_profile" in
     full|minimal) ;;
-    *) echo "unknown profile: '$deploy_profile' (use: full|minimal)" >&2; exit 1 ;;
+    *) log_err "unknown profile: '$deploy_profile' (use: full|minimal)"; exit 1 ;;
   esac
 
   ensure_deps minikube docker || exit 1
   if ! docker compose version >/dev/null 2>&1; then
-    echo "docker compose (v2 plugin) not found - install it first: https://docs.docker.com/compose/install/" >&2
+    log_err "docker compose (v2 plugin) not found - install it first: https://docs.docker.com/compose/install/"
     exit 1
   fi
 
   local profile=${MINIKUBE_PROFILE:-minikube}
   if ! minikube -p "$profile" ip >/dev/null 2>&1; then
-    echo "minikube profile '$profile' is not running; start it or run '$0 dev-up' first." >&2
+    log_err "minikube profile '$profile' is not running; start it or run '$0 dev-up' first."
     exit 1
   fi
+
+  ensure_irods_tls
 
   local -a profile_flags=(--profile full --profile faker)
   if [ "$deploy_profile" = minimal ]; then
@@ -529,7 +578,7 @@ cmd_build() {
   reg=${ENV_REGISTRY_HOST:-${reg:-registry.prod.dh.unimaas.nl}}
   tag=${ENV_TAG:-${tag:-latest}}
 
-  echo "==> building dev images in minikube Docker daemon (profile: $deploy_profile)"
+  log_section "building dev images (profile: $deploy_profile)"
   (
     export RIT_ENV=${RIT_ENV:-local}
     eval "$(minikube -p "$profile" docker-env)"
@@ -572,20 +621,20 @@ inject_atlassian_secrets() {
   dev_overlay_injected=0
   src=$REPO_ROOT/irods.secrets.cfg
   if [ ! -f "$src" ]; then
-    echo "WARNING: irods.secrets.cfg not found at the repo root - building with the committed placeholder secrets." >&2
+    log_warn "irods.secrets.cfg not found at the repo root - building with the committed placeholder secrets."
     return 0
   fi
   for k in ATLASSIAN_API_USERNAME ATLASSIAN_API_KEY; do
     v=$(grep -E "^${k}=" "$src" | head -1 | cut -d= -f2- | tr -d '\r')
     if [ -z "$v" ]; then
-      echo "WARNING: $k missing from irods.secrets.cfg - keeping committed placeholder." >&2
+      log_warn "$k missing from irods.secrets.cfg - keeping committed placeholder."
       continue
     fi
     for file in "$overlay_dir"/secrets/*.env; do
       grep -qE "^${k}=" "$file" || continue
       awk -v k="$k" -v v="$v" 'index($0, k "=") == 1 { print k "=" v; next } { print }' \
         "$file" > "$file.tmp" && mv "$file.tmp" "$file"
-      echo "    injected real $k into $(basename "$file")" >&2
+      log_info "injected real $k into $(basename "$file")" >&2
       dev_overlay_injected=1
     done
   done
@@ -613,34 +662,36 @@ cmd_dev_up() {
     case "${args[$i]}" in
       --profile) deploy_profile=${args[$((i+1))]:-}; i=$((i+2)) ;;
       --no-build) do_build=0; i=$((i+1)) ;;
-      *) echo "unknown option: ${args[$i]}" >&2; exit 1 ;;
+      *) log_err "unknown option: ${args[$i]}"; exit 1 ;;
     esac
   done
   case "$deploy_profile" in
     full|minimal) ;;
-    *) echo "unknown profile: '$deploy_profile' (use: full|minimal)" >&2; exit 1 ;;
+    *) log_err "unknown profile: '$deploy_profile' (use: full|minimal)"; exit 1 ;;
   esac
 
   ensure_deps minikube kubectl docker git || exit 1
 
-  echo "==> externals"
+  log_section "externals"
   if ! cmd_externals; then
     echo >&2
-    echo "externals incomplete - fix the above (SURF credentials!) and re-run." >&2
+    log_err "externals incomplete - fix the above (SURF credentials!) and re-run."
     exit 1
   fi
 
-  echo "==> minikube"
+  ensure_irods_tls
+
+  log_section "minikube"
   check_minikube_size
   local expected_context=${MINIKUBE_PROFILE:-minikube}
   local current_context
   current_context=$(kubectl config current-context 2>/dev/null || true)
   if [ -n "$current_context" ] && [ "$current_context" != "$expected_context" ]; then
-    echo "kubectl context is '$current_context', expected '$expected_context'; refusing before starting or modifying a cluster." >&2
+    log_err "kubectl context is '$current_context', expected '$expected_context'; refusing before starting or modifying a cluster."
     exit 1
   fi
   if minikube ip >/dev/null 2>&1; then
-    echo "    already running"
+    log_ok "already running"
   else
     # Guarantee the 'minikube' docker network is on 192.168.49.0/24 BEFORE
     # start: minikube reuses an existing 'minikube' network. If that network
@@ -655,12 +706,12 @@ cmd_dev_up() {
     case "$minikube_net_subnet" in
       192.168.49.0/24) : ;;
       "") docker network create --subnet 192.168.49.0/24 minikube >/dev/null 2>&1 \
-          || echo "    WARNING: could not pre-create docker network minikube@192.168.49.0/24" >&2 ;;
-      *)  echo "    docker network 'minikube' is on $minikube_net_subnet (want 192.168.49.0/24) - recreating it"
+          || log_warn "could not pre-create docker network minikube@192.168.49.0/24" ;;
+      *)  log_info "docker network 'minikube' is on $minikube_net_subnet (want 192.168.49.0/24) - recreating it"
           docker network rm minikube >/dev/null 2>&1 \
-            || { echo "    WARNING: network 'minikube' is in use - start may land on the wrong subnet" >&2; }
+            || log_warn "network 'minikube' is in use - start may land on the wrong subnet"
           docker network create --subnet 192.168.49.0/24 minikube >/dev/null 2>&1 \
-            || echo "    ERROR: could not create docker network minikube@192.168.49.0/24 (subnet in use by another network? - check: docker network ls)" >&2
+            || log_err "could not create docker network minikube@192.168.49.0/24 (subnet in use by another network? - check: docker network ls)"
           ;;
     esac
     # Corporate proxy (UM): the node container inherits the docker daemon's
@@ -684,24 +735,24 @@ cmd_dev_up() {
   node_ip=$(minikube ip 2>/dev/null || true)
   case "$node_ip" in
     192.168.49.*) ;;
-    *) echo "ERROR: minikube node IP is '$node_ip' (expected 192.168.49.x)." >&2
-       echo "      The 'minikube' docker network is likely on another subnet. Fix:" >&2
-       echo "      minikube delete && docker network rm minikube" >&2
-       echo "      docker network create --subnet 192.168.49.0/24 minikube && dev-up" >&2
+    *) log_err "minikube node IP is '$node_ip' (expected 192.168.49.x)."
+       printf "    The 'minikube' docker network is likely on another subnet. Fix:\n" >&2
+       printf '      %sminikube delete && docker network rm minikube%s\n' "$C_CYAN" "$C_RESET" >&2
+       printf '      %sdocker network create --subnet 192.168.49.0/24 minikube && k8s/bin/dhdev.sh dev-up%s\n' "$C_CYAN" "$C_RESET" >&2
        exit 1 ;;
   esac
 
   current_context=$(kubectl config current-context 2>/dev/null || true)
   if [ "$current_context" != "$expected_context" ]; then
-    echo "kubectl context is '$current_context', expected '$expected_context'; refusing to apply dev resources." >&2
+    log_err "kubectl context is '$current_context', expected '$expected_context'; refusing to apply dev resources."
     exit 1
   fi
 
-  echo "==> minikube storage provisioner"
+  log_section "minikube storage provisioner"
   minikube addons enable storage-provisioner
   minikube addons enable default-storageclass
   if ! kubectl get storageclass standard >/dev/null 2>&1; then
-    echo "Minikube storage-provisioner addon did not provide StorageClass 'standard'." >&2
+    log_err "Minikube storage-provisioner addon did not provide StorageClass 'standard'."
     kubectl get storageclass >&2 || true
     exit 1
   fi
@@ -710,14 +761,14 @@ cmd_dev_up() {
     cmd_pull_external
   fi
 
-  echo "==> traefik (Gateway API)"
+  log_section "traefik (Gateway API)"
   "$SCRIPT_DIR/minikube-traefik.sh"
 
   if [ "$do_build" = 1 ]; then
     cmd_build --profile "$deploy_profile"
   fi
 
-  echo "==> applying dev overlay (profile: $deploy_profile)"
+  log_section "applying dev overlay (profile: $deploy_profile)"
   local build_manifest build
   build_manifest=$(mktemp "${TMPDIR:-/tmp}/dhdev-manifest.XXXXXX")
   trap 'rm -f "${tmp_env:-}" "${build_manifest:-}"' RETURN
@@ -728,10 +779,10 @@ cmd_dev_up() {
     # workloads (and their Services) that only the 'full' profile needs
     # carry the label datahub.dh/profile=full
     printf '%s\n' "$build" | kubectl apply -f - -l 'datahub.dh/profile!=full'
-    echo "    skipped (full-only workloads):"
+    log_info "skipped (full-only workloads):"
     printf '%s\n' "$build" \
       | kubectl apply --dry-run=client -f - -l 'datahub.dh/profile=full' -o name 2>/dev/null \
-      | grep -v '^service/' | sed 's/^/      /'
+      | grep -v '^service/' | sed "s/^/      ${C_DIM}/;s/\$/${C_RESET}/"
   else
     printf '%s\n' "$build" | kubectl apply -f -
   fi
@@ -739,46 +790,41 @@ cmd_dev_up() {
   if [ "${dev_overlay_injected:-0}" = 1 ]; then
     # env is snapshotted into pods at start - roll the consumers so the
     # injected secrets take effect.
-    echo "==> rolling workloads that consume the injected secrets"
+    log_section "rolling workloads with injected secrets"
     kubectl -n internal rollout restart deploy/admin-tools-backend
     kubectl -n public rollout restart deploy/help-center-backend
     kubectl -n external rollout restart deploy/mdr
-    cat <<'NOTE'
-    NOTE: the irods-secrets-cfg secret also feeds icat/ires-hnas. Do NOT
-    restart them mid-bootstrap; once iRODS is up:
-      kubectl -n irods rollout restart statefulset/icat statefulset/ires-hnas-um statefulset/ires-hnas-azm
-NOTE
+    printf '  %sNOTE:%s irods-secrets-cfg also feeds icat/ires-hnas. Do NOT restart them mid-bootstrap;\n' "$C_YELLOW" "$C_RESET"
+    printf '        once iRODS is up:\n'
+    printf '        %skubectl -n irods rollout restart statefulset/icat statefulset/ires-hnas-um statefulset/ires-hnas-azm%s\n' "$C_CYAN" "$C_RESET"
   fi
 
-  echo "==> waiting for PVCs to bind (standard)"
+  log_section "waiting for PVCs to bind (standard)"
   for _ in $(seq 1 30); do
     pending=$(kubectl get pvc -A --no-headers 2>/dev/null | grep -c Pending || true)
     [ "$pending" = 0 ] && break
     sleep 2
   done
-  [ "$pending" = 0 ] || echo "    WARNING: some PVCs still Pending" >&2
-
-  if getent hosts mdr.local.dh.unimaas.nl >/dev/null 2>&1; then
-    echo "    /etc/hosts OK"
+  if [ "$pending" = 0 ]; then
+    log_ok "all PVCs bound"
   else
-    cat >&2 <<'EOF'
-    WARNING: mdr.local.dh.unimaas.nl does not resolve yet - add the
-    /etc/hosts block printed by the traefik step above first.
-EOF
+    log_warn "some PVCs still Pending"
   fi
 
-  cat <<'EOF'
+  if getent hosts mdr.local.dh.unimaas.nl >/dev/null 2>&1; then
+    log_ok "/etc/hosts OK"
+  else
+    log_warn "mdr.local.dh.unimaas.nl does not resolve yet - add the /etc/hosts block printed by the traefik step above first."
+  fi
 
-dev overlay is applied. First deployment includes the ~30-minute iRODS
-bootstrap; watch it with:
-
-  kubectl get pods -A -w
-  kubectl -n irods logs icat-0 --all-containers   (when it is up)
-
-Then verify, e.g.:
-  curl -s http://mdr.local.dh.unimaas.nl/ | head
-  kubectl -n irods exec icat-0 -- iadmin whoami
-EOF
+  printf '\n%s%s✓ dev overlay applied%s %s(first deployment includes the ~30-minute iRODS bootstrap)%s\n\n' \
+    "$C_BOLD" "$C_GREEN" "$C_RESET" "$C_DIM" "$C_RESET"
+  printf '  %sWatch progress:%s\n' "$C_BOLD" "$C_RESET"
+  printf '    %skubectl get pods -A -w%s\n' "$C_CYAN" "$C_RESET"
+  printf '    %skubectl -n irods logs icat-0 --all-containers%s %s(when it is up)%s\n\n' "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET"
+  printf '  %sThen verify:%s\n' "$C_BOLD" "$C_RESET"
+  printf '    %scurl -s http://mdr.local.dh.unimaas.nl/ | head%s\n' "$C_CYAN" "$C_RESET"
+  printf '    %skubectl -n irods exec icat-0 -- iadmin whoami%s\n' "$C_CYAN" "$C_RESET"
 }
 
 case "${1:-help}" in
@@ -787,6 +833,7 @@ case "${1:-help}" in
     if [ "$#" -gt 0 ]; then
       cmd_externals_git "$@"
     else
+      log_section "externals"
       cmd_externals
     fi
     ;;
@@ -794,7 +841,7 @@ case "${1:-help}" in
   build)         shift; cmd_build "$@" ;;
   dev-up)        shift; cmd_dev_up "$@" ;;
   help|-h|--help)
-    sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'
     ;;
-  *) echo "unknown command: $1 (try: externals, pull-external, build, dev-up, help)" >&2; exit 1 ;;
+  *) log_err "unknown command: $1 (try: externals, pull-external, build, dev-up, help)"; exit 1 ;;
 esac
