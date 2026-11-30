@@ -319,9 +319,8 @@ EOF
 
   if _wants_bake sram-sync; then
     echo "==> baking source into $reg/docker-dev/sram-sync:$tag"
-    # irods-rule-wrapper@2026.1 was deleted upstream, so the compose build
-    # (locally patched requirements.txt) no longer installs it - install it
-    # here from the local externals checkout instead.
+    # Install irods-rule-wrapper from the local externals checkout into the
+    # image (replaces the compose bind-mount / upstream pip install).
     local sram_stage
     sram_stage=$(mktemp -d)
     mkdir -p "$sram_stage"
@@ -357,9 +356,8 @@ EOF
     docker build -t "$reg/docker-dev/mdr:$tag" -f - "$mdr_stage" <<EOF
 FROM $reg/docker-dev/mdr:$tag
 COPY irods-rule-wrapper/ /opt/src/irods-rule-wrapper/
-# irods-rule-wrapper@2026.1 was deleted upstream, so the compose build (locally
-# patched requirements.txt) no longer pip-installs it - install it from the
-# local source here (pulls its pinned git deps from GitHub too).
+# Install irods-rule-wrapper from the local externals checkout into the image
+# (replaces the compose bind-mount).
 RUN pip install --no-cache-dir /opt/src/irods-rule-wrapper
 COPY dhpythonirodsutils/ /usr/local/lib/python3.11/site-packages/dhpythonirodsutils/
 EOF
