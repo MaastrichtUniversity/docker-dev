@@ -28,6 +28,41 @@ spec:
           type: Unconfined
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # iCAT (incl. its dev mock env) must be accepting connections before
+        # sram-sync starts its scheduled loop; waits up to an hour like ires.
+        - name: wait-icat
+          # same image as the main container (kustomize rewrites both)
+          image: registry.prod.dh.unimaas.nl/docker-dev/sram-sync:latest
+          command:
+            - python3
+            - -u
+            - -c
+            - |
+              import os, socket, sys, time
+              host = os.environ.get("IRODS_HOST", "icat.irods.svc.cluster.local")
+              port = int(os.environ.get("IRODS_PORT", "1247"))
+              deadline = time.monotonic() + 3600
+              print(f"INFO: waiting for iCAT at {host}:{port} (timeout 3600s)...")
+              while time.monotonic() < deadline:
+                  try:
+                      with socket.create_connection((host, port), timeout=5):
+                          print(f"INFO: iCAT is reachable at {host}:{port}")
+                          sys.exit(0)
+                  except OSError:
+                      time.sleep(5)
+              print(f"ERROR: timed out waiting for iCAT at {host}:{port}", file=sys.stderr)
+              sys.exit(1)
+          envFrom:
+            - configMapRef:
+                name: sram-sync-env
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
       containers:
         - name: sram-sync
           # Overlay rewrites this to <registry>/docker-dev/sram-sync:<tag>

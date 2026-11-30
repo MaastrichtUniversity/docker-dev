@@ -96,6 +96,9 @@ spec:
     spec:
       imagePullSecrets:
         - $patch: delete
+      initContainers:
+        - name: wait-icat
+          imagePullPolicy: Never
       containers:
         - name: sram-sync
           imagePullPolicy: Never
