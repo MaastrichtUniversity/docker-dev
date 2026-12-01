@@ -279,17 +279,19 @@ kubectl get pvc -A | grep -v Bound           # should print nothing
 
 `sram-sync` is the reliable iRODS client health check: it is a real
 python-irodsclient consumer that connects to iCAT over TLS on every
-start. iRODS admin commands from inside the icat pod need the C client's
-env set (the client looks up the CA via
-`IRODS_SSL_CA_CERTIFICATE_FILE`, not `ENV_IRODS_SSL_CA_CERTIFICATE`):
+start. Quick admin check from inside the icat pod (run as the server
+user, whose default env points at the local server — no remote TLS
+negotiation, so no client-side env mapping needed):
 
 ```
-kubectl -n irods exec icat-0 -- sh -c 'cp /opt/irods_ssl_staging/test_only_dev_irods_dh_ca_cert.pem /etc/irods/ && export IRODS_HOST=icat.irods.svc.cluster.local IRODS_ZONE=nlmumc IRODS_USER=rods IRODS_PORT=1247 IRODS_SSL_CA_CERTIFICATE_FILE=/etc/irods/test_only_dev_irods_dh_ca_cert.pem IRODS_CLIENT_SERVER_POLICY=CS_NEG_REQUIRE; iadmin whoami'
+kubectl -n irods exec icat-0 -- su irods -c 'ils | head -3'
 ```
 
-(If the TLS handshake succeeds but the C client then stops on an
-`irodsEncryption` "key size ... is 0" error, that is a client-side env
-mapping detail — trust the python clients above instead.)
+(NOTE: the iRODS 5.x `iadmin` has no `whoami` command, and C-client
+commands run with an explicitly mapped remote env (`IRODS_HOST=...
+IRODS_CLIENT_SERVER_POLICY=CS_NEG_REQUIRE`) stop on an
+`irodsEncryption` "key size ... is 0" error in this stack — a known
+client-side env mapping detail. Trust the python clients above instead.)
 
 Re-run `dev-up` after a `git pull` to roll out changes — it is
 idempotent.
@@ -368,7 +370,7 @@ kubectl -n irods rollout restart deploy/garage1 deploy/garage2 deploy/garage1-s3
 | metallb crashloops / no LB IP on Traefik | the addon's configmap ships with an empty address list; the traefik script patches it (check `kubectl -n metallb-system get cm config`) |
 | pod `ErrImagePull` / `no basic auth credentials` | a container without `imagePullPolicy: Never` tried the real registry; check the image exists in minikube's daemon and `patches/images-dev.yaml` covers that container |
 | `sram-sync` crashloops `Missing Authority Key Identifier` | stale iRODS TLS chain (old CA without SKI); regenerate certs, re-apply, roll the iRODS pods |
-| workload pods hang/time out on outbound HTTPS (`git clone ... Connection timed out` in the iRODS bootstrap ruleset `pip-install`, Atlassian `ReadTimeout` in admin-tools/help-center) | corporate network blocks direct egress and the pods have no proxy env — the `minikube start --docker-env` proxy only reaches the node container. Opt-in: re-apply with `k8s/bin/dhdev.sh dev-up --proxy --no-build` (or `DHDEV_HTTP_PROXY=http://proxy.unimaas.nl:3128 k8s/bin/dhdev.sh dev-up --no-build`; injects `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` into `irods-common-env`, `sram-sync-env`, `mdr-env`, `admin-tools-backend-env`, `help-center-backend-env` and rolls the consuming deployments), then roll the iRODS statefulsets: `kubectl -n irods rollout restart statefulset/icat statefulset/ires-hnas-um statefulset/ires-hnas-azm` (local developers with direct egress: omit `--proxy` and leave `DHDEV_HTTP_PROXY` unset) |
+| workload pods hang/time out on outbound HTTPS (`git clone ... Connection timed out` in the iRODS bootstrap ruleset `pip-install`, Atlassian `ReadTimeout` in admin-tools/help-center) | the corporate network blocks direct egress and the pod lacks proxy env — the `minikube start --docker-env` proxy only reaches the node container. The dev overlay carries `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` statically in its `config/*.env` files (like tst): if a pod predates that, re-apply with `k8s/bin/dhdev.sh dev-up --no-build` and roll the consumers, incl. the iRODS statefulsets: `kubectl -n irods rollout restart statefulset/icat statefulset/ires-hnas-um statefulset/ires-hnas-azm`. The local overlay (direct egress on developer machines) carries no proxy env |
 | icat serves the old cert after a TLS secret change | restart the iRODS pods (they re-sync SSL from the staging secret on start) |
 | iRODS bootstrap stuck | `kubectl -n irods logs <pod> --all-containers`, then check the `irods-db` pod |
 | frontend `400` / `allowedHosts` error | you hit it via `localhost` or an IP; use the /etc/hosts names |
@@ -580,10 +582,9 @@ hostnames).
 
 ```
 kubectl get pods -A | grep -v ' Running'        # should (eventually) print nothing
-# iRODS sanity (inside the icat pod) - the C client needs its env set
-# (host/zone/user/port + IRODS_SSL_CA_CERTIFICATE_FILE for the CA;
-# full recipe: "Step 4 — verify" in _Local dev on minikube_):
-kubectl -n irods exec icat-0 -- iadmin whoami
+# iRODS sanity (inside the icat pod; run as the server user — see
+# "Step 4 — verify" in _Local dev on minikube_):
+kubectl -n irods exec icat-0 -- su irods -c 'ils | head -3'
 ```
 
 Public URLs (scheme per env: dev http, tst http+https where the cert
@@ -809,7 +810,7 @@ Two StorageClasses: `longhorn-rwo` (default) and `longhorn-rwx`
 
 - postgres: `pg_isready` (readiness+liveness), chown init container.
 - icat/ires: startup+readiness = `/dh_is_ready.sh` (mounted from the
-  bootstrap ConfigMaps, as in compose), liveness = `iadmin whoami`
+  bootstrap ConfigMaps, as in compose), liveness = `su irods -c 'ils'`
   (local-only). Startup window ~30 min (full bootstrap).
 - keycloak: `/dh_is_ready.sh` (import state file).
 - elastic/garage/nginx/ldap/apps: tcpSocket (no assumptions about images).
