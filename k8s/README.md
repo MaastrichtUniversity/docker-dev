@@ -27,8 +27,11 @@ pods in 4 namespaces:  irods / external / public / internal
 
 - **Public traffic** enters through Traefik. Every public host has its own
   Gateway + HTTPRoute, placed in the namespace of the app it serves. tst
-  terminates TLS with the multi-SAN `*.tst.dh.unimaas.nl` cert (from Vault);
-  dev is HTTP-only, like the compose stack was.
+  terminates TLS with the multi-SAN `*.tst.dh.unimaas.nl` cert (from Vault).
+  In dev the Gateway objects are HTTP-only: on the shared dev server a small
+  nginx container on the host (`k8s/gateway-nginx/`) terminates TLS for the
+  `*.dev.dh.unimaas.nl` names (test-only CA, `k8s/bin/gen-gateway-tls.sh`)
+  and forwards to the Traefik LoadBalancer IP.
 - **iRODS data plane:** iCAT/iRES are StatefulSets behind _headless_
   Services. iRODS clients (mdr, davrods, admin-tools-backend, faker, ...)
   connect straight to the pod IP on the full 20000-20199 data-port range.
@@ -125,17 +128,30 @@ root (epicpid SURF credentials are sourced from it; it is gitignored):
 `k8s/bin/dhdev.sh externals` creates it. tst/acc/prd build in a clean
 clone — those creds come from Vault.
 
-## Local dev on minikube (dev overlay)
+## Local dev on minikube (dev / local overlays)
 
-The dev overlay targets a **local minikube cluster** (not k3s) and is the
-supported way to run the stack on your own machine. It is for validation
-and feature development, not load. `overlays/dev/patches/` retargets
-every volume to minikube's `standard` StorageClass (the hostpath-backed
-`storage-provisioner` addon), shrinks them (~50Gi total), lowers
-CPU/memory (sum of all pod requests: 2.45 CPU / 6.0Gi), and turns the
-shared ingest zones into a hostPath `/staging-data` volume (single node =
-the compose-era host-dir behavior). **Longhorn is not involved** — the
-Longhorn StorageClass objects ship but are unused in dev.
+The `dev` and `local` overlays both target a **minikube cluster** (not k3s)
+and are for validation and feature development, not load:
+
+- **`local`** — the original setup for running the stack on **your own
+  machine**: the public hostnames use the `*.local.dh.unimaas.nl` family and
+  resolve via /etc/hosts on the dev machine to the metallb LB IP (the block
+  the scripts print). Run it with `DHDEV_OVERLAY=local k8s/bin/dhdev.sh
+  dev-up`.
+- **`dev`** — the same overlay for the **shared dev server**: the hostname
+  family is `*.dev.dh.unimaas.nl` and public traffic arrives through the
+  host's nginx gateway (`k8s/gateway-nginx/`, TLS terminated there with a
+  test-only CA) — so other machines can reach the names on the normal ports
+  as long as the DNS CNAMEs resolve to the server's LAN IP. Run it with
+  plain `k8s/bin/dhdev.sh dev-up`.
+
+`overlays/<env>/patches/` retargets every volume to minikube's `standard`
+StorageClass (the hostpath-backed `storage-provisioner` addon), shrinks
+them (~50Gi total), lowers CPU/memory (sum of all pod requests: 2.45 CPU /
+6.0Gi), and turns the shared ingest zones into a hostPath `/staging-data`
+volume (single node = the compose-era host-dir behavior). **Longhorn is not
+involved** — the Longhorn StorageClass objects ship but are unused in
+dev/local.
 
 ### What you need (once)
 
@@ -217,7 +233,7 @@ usually `192.168.49.x`):
 
 ```
 sudo tee -a /etc/hosts <<'EOF'
-<LB-IP> app.mdr.local.dh.unimaas.nl
+<LB-IP> app.mdr.dev.dh.unimaas.nl
 ... (the 13 hosts, printed by the script)
 EOF
 ```
@@ -255,10 +271,10 @@ kubectl get pvc -A | grep -v Bound           # should print nothing
 
 | check | command | expected |
 | ----- | ------- | -------- |
-| MDR frontend | `curl -s -o /dev/null -w '%{http_code}\n' http://mdr.local.dh.unimaas.nl/` | `200` |
-| MDR app (auth redirect) | same for `http://app.mdr.local.dh.unimaas.nl/` | `302` |
-| Keycloak / admin tools | same for `http://keycloak.local...`, `http://admin.local...`, `http://help.mdr.local...` | `200` |
-| auth-required APIs | `http://elastic.local...`, `http://download.local...`, `http://upload.local...`, `http://epicpid.local...` | `401` (expected: no session yet) |
+| MDR frontend | `curl -s -o /dev/null -w '%{http_code}\n' http://mdr.dev.dh.unimaas.nl/` | `200` |
+| MDR app (auth redirect) | same for `http://app.mdr.dev.dh.unimaas.nl/` | `302` |
+| Keycloak / admin tools | same for `http://keycloak.dev...`, `http://admin.dev...`, `http://help.mdr.dev...` | `200` |
+| auth-required APIs | `http://elastic.dev...`, `http://download.dev...`, `http://upload.dev...`, `http://epicpid.dev...` | `401` (expected: no session yet) |
 | iRODS client health | `kubectl -n irods get pods` → `sram-sync` | `1/1 Running`, 0 restarts |
 
 `sram-sync` is the reliable iRODS client health check: it is a real
@@ -277,6 +293,29 @@ mapping detail — trust the python clients above instead.)
 
 Re-run `dev-up` after a `git pull` to roll out changes — it is
 idempotent.
+
+### Access from another machine (laptop)
+
+The minikube node and its metallb LB IP sit on a private Docker bridge,
+reachable only from the dev server itself. For the dev overlay the
+`k8s/gateway-nginx/` nginx container listens on the host's 80/443,
+terminates TLS for the public names (test-only CA) and forwards to the LB
+IP — so a laptop on the LAN can open `https://app.mdr.dev.dh.unimaas.nl`
+directly, no port suffix: the DNS CNAMEs for the public names just have to
+resolve to the server's LAN IP.
+
+```bash
+k8s/bin/gen-gateway-tls.sh                                     # CA + leaf with all 13 SANs
+docker compose -f k8s/gateway-nginx/docker-compose.yml up -d   # host 80/443 -> traefik LB
+curl -sk --resolve app.mdr.dev.dh.unimaas.nl:443:127.0.0.1 \
+  https://app.mdr.dev.dh.unimaas.nl/ | head                   # quick check (no DNS needed)
+```
+
+Install the CA (`k8s/tls/gateway/ca.pem`) into the laptop's trust store for
+clean browser browsing, or just accept the certificate warning. Full
+details and troubleshooting: `k8s/gateway-nginx/README.md`. The `local`
+overlay does not need this container — its names resolve to the local
+minikube's LB IP via the dev machine's /etc/hosts.
 
 ### Day-2 operations (dev)
 

@@ -23,7 +23,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: app.mdr.local.dh.unimaas.nl
+      hostname: app.mdr.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -36,7 +36,7 @@ spec:
   parentRefs:
     - name: app-mdr-gateway
   hostnames:
-    - app.mdr.local.dh.unimaas.nl
+    - app.mdr.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -59,7 +59,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: elastic.local.dh.unimaas.nl
+      hostname: elastic.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -72,7 +72,7 @@ spec:
   parentRefs:
     - name: elastic-gateway
   hostnames:
-    - elastic.local.dh.unimaas.nl
+    - elastic.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -95,7 +95,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: download.local.dh.unimaas.nl
+      hostname: download.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -108,7 +108,7 @@ spec:
   parentRefs:
     - name: download-gateway
   hostnames:
-    - download.local.dh.unimaas.nl
+    - download.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -131,7 +131,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: upload.local.dh.unimaas.nl
+      hostname: upload.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -144,7 +144,7 @@ spec:
   parentRefs:
     - name: upload-gateway
   hostnames:
-    - upload.local.dh.unimaas.nl
+    - upload.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -167,7 +167,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: mdr.local.dh.unimaas.nl
+      hostname: mdr.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -180,7 +180,7 @@ spec:
   parentRefs:
     - name: mdr-gateway
   hostnames:
-    - mdr.local.dh.unimaas.nl
+    - mdr.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -189,7 +189,7 @@ spec:
       filters:
         - type: RequestRedirect
           requestRedirect:
-            hostname: app.mdr.local.dh.unimaas.nl
+            hostname: app.mdr.dev.dh.unimaas.nl
             statusCode: 301
     - matches:
         - path:
@@ -212,7 +212,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: epicpid.local.dh.unimaas.nl
+      hostname: epicpid.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -225,7 +225,7 @@ spec:
   parentRefs:
     - name: epicpid-gateway
   hostnames:
-    - epicpid.local.dh.unimaas.nl
+    - epicpid.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -248,7 +248,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: help.mdr.local.dh.unimaas.nl
+      hostname: help.mdr.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -261,7 +261,7 @@ spec:
   parentRefs:
     - name: help-gateway
   hostnames:
-    - help.mdr.local.dh.unimaas.nl
+    - help.mdr.dev.dh.unimaas.nl
   rules:
     # /help_backend routes already carry the prefix in the FastAPI paths,
     # so no path rewrite is needed.
@@ -293,7 +293,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: helpbackend.local.dh.unimaas.nl
+      hostname: helpbackend.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -306,7 +306,7 @@ spec:
   parentRefs:
     - name: helpbackend-gateway
   hostnames:
-    - helpbackend.local.dh.unimaas.nl
+    - helpbackend.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -329,7 +329,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: local.dh.unimaas.nl
+      hostname: dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -342,7 +342,7 @@ spec:
   parentRefs:
     - name: dh-home-gateway
   hostnames:
-    - local.dh.unimaas.nl
+    - dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -365,7 +365,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: keycloak.local.dh.unimaas.nl
+      hostname: keycloak.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -378,7 +378,7 @@ spec:
   parentRefs:
     - name: keycloak-gateway
   hostnames:
-    - keycloak.local.dh.unimaas.nl
+    - keycloak.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -401,7 +401,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: auth.local.dh.unimaas.nl
+      hostname: auth.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -414,7 +414,7 @@ spec:
   parentRefs:
     - name: auth-gateway
   hostnames:
-    - auth.local.dh.unimaas.nl
+    - auth.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:
@@ -437,7 +437,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: admin.local.dh.unimaas.nl
+      hostname: admin.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -450,7 +450,7 @@ spec:
   parentRefs:
     - name: admin-gateway
   hostnames:
-    - admin.local.dh.unimaas.nl
+    - admin.dev.dh.unimaas.nl
   rules:
     # /api and /auth keep their prefixes in the FastAPI routes, so no rewrite is needed.
     - matches:
@@ -484,7 +484,7 @@ spec:
     - name: http
       port: 80
       protocol: HTTP
-      hostname: admintoolsbackend.local.dh.unimaas.nl
+      hostname: admintoolsbackend.dev.dh.unimaas.nl
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -497,7 +497,7 @@ spec:
   parentRefs:
     - name: admintoolsbackend-gateway
   hostnames:
-    - admintoolsbackend.local.dh.unimaas.nl
+    - admintoolsbackend.dev.dh.unimaas.nl
   rules:
     - matches:
         - path:

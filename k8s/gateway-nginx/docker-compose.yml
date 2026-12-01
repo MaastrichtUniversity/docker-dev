@@ -1,0 +1,43 @@
+# nginx gateway in front of the minikube dev cluster.
+#
+# Listens on the host's 80/443, terminates TLS for the public
+# <svc>.<env>.dh.unimaas.nl names (test-only CA from k8s/tls/gateway/) and
+# forwards to minikube's Traefik LoadBalancer over plain HTTP. This makes
+# the public names reachable from other machines (laptop) without any port
+# in the URL: the DNS CNAMEs for the public names just have to resolve to
+# this machine's IP.
+#
+# The container joins the existing 'minikube' docker network (192.168.49.0/24,
+# created by minikube / dhdev.sh): Docker's default isolation drops traffic
+# BETWEEN its bridge networks, so from docker0 the metallb LB IP is
+# unreachable, while on the same network it is one L2 hop away. Host ports
+# 80/443 are still published, so external clients hit the host as usual.
+#
+#   k8s/bin/gen-gateway-tls.sh                                   # once
+#   docker compose -f k8s/gateway-nginx/docker-compose.yml up -d
+#
+# For a quick local check without DNS:
+#   curl -sk --resolve app.mdr.dev.dh.unimaas.nl:443:127.0.0.1 \
+#     https://app.mdr.dev.dh.unimaas.nl/ | head
+services:
+  dev-gateway:
+    image: nginx:alpine
+    container_name: dh-dev-gateway
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # minikube metallb LB IP of the traefik Service (:80 - the gateway
+      # terminates TLS itself). Recheck with: kubectl -n default get svc traefik
+      GATEWAY_UPSTREAM: "192.168.49.100:80"
+    volumes:
+      - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ../tls/gateway/gateway.crt:/etc/nginx/tls/gateway.crt:ro
+      - ../tls/gateway/gateway.key:/etc/nginx/tls/gateway.key:ro
+    networks:
+      - minikube
+
+networks:
+  minikube:
+    external: true

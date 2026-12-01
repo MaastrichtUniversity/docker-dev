@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Install Traefik with the Gateway API provider on a local minikube
-# cluster, so the dev overlay's Gateway/HTTPRoute objects route traffic
+# cluster, so the overlay's Gateway/HTTPRoute objects route traffic
 # the same way they do on k3s (tst/acc/prd). Prints the /etc/hosts block
-# for the 13 dev public hosts at the end.
+# for the 13 public hosts at the end.
+#
+# The hostname family follows RIT_ENV (default 'dev' = the shared dev
+# server's *.dev.dh.unimaas.nl; use RIT_ENV=local for the local overlay's
+# *.local.dh.unimaas.nl on a developer's own machine).
 #
 # Usage:  k8s/bin/minikube-traefik.sh
 #
@@ -33,21 +37,23 @@ TRAEFIK_DOC_TAG=v3.7   # docs/manifest branch for the 3.7 line (official URL)
 TRAEFIK_IMAGE=traefik:v3.7
 NS=default
 
-# Keep in sync with the listener hostnames in k8s/overlays/dev/gateway.yaml.
+# Keep in sync with the listener hostnames in
+# k8s/overlays/<dev|local>/gateway.yaml.
+RIT_ENV=${RIT_ENV:-dev}
 dev_hosts=(
-  app.mdr.local.dh.unimaas.nl
-  elastic.local.dh.unimaas.nl
-  download.local.dh.unimaas.nl
-  upload.local.dh.unimaas.nl
-  mdr.local.dh.unimaas.nl
-  epicpid.local.dh.unimaas.nl
-  help.mdr.local.dh.unimaas.nl
-  helpbackend.local.dh.unimaas.nl
-  local.dh.unimaas.nl
-  keycloak.local.dh.unimaas.nl
-  auth.local.dh.unimaas.nl
-  admin.local.dh.unimaas.nl
-  admintoolsbackend.local.dh.unimaas.nl
+  "app.mdr.${RIT_ENV}.dh.unimaas.nl"
+  "elastic.${RIT_ENV}.dh.unimaas.nl"
+  "download.${RIT_ENV}.dh.unimaas.nl"
+  "upload.${RIT_ENV}.dh.unimaas.nl"
+  "mdr.${RIT_ENV}.dh.unimaas.nl"
+  "epicpid.${RIT_ENV}.dh.unimaas.nl"
+  "help.mdr.${RIT_ENV}.dh.unimaas.nl"
+  "helpbackend.${RIT_ENV}.dh.unimaas.nl"
+  "${RIT_ENV}.dh.unimaas.nl"
+  "keycloak.${RIT_ENV}.dh.unimaas.nl"
+  "auth.${RIT_ENV}.dh.unimaas.nl"
+  "admin.${RIT_ENV}.dh.unimaas.nl"
+  "admintoolsbackend.${RIT_ENV}.dh.unimaas.nl"
 )
 
 ctx=$(kubectl config current-context 2>/dev/null || true)
@@ -193,11 +199,11 @@ names_joined = " ".join(names)
 entry = ip + " " + names_joined
 if entry in corefile:
     sys.exit(0)
-# Drop the old rewrite-based block and any stale lines (previous ClusterIP
-# or the old wildcard entry) that mention one of the dev hostnames.
+# Drop the old rewrite-based block and any stale lines we manage: previous
+# ClusterIP entries, the old wildcard entry, or a previous RIT_ENV
+# hostname family (e.g. *.local... after the overlay moved to *.dev...).
 corefile = re.sub(r"\n    rewrite stop \{\n.*?\n    \}\n", "\n", corefile, count=1, flags=re.S)
-for n in names:
-    corefile = re.sub(r"^[ \t]+[^\n]*" + re.escape(n) + r"[^\n]*\n", "", corefile, flags=re.M)
+corefile = re.sub(r"^[ \t]+[^\n]*\.dh\.unimaas\.nl[^\n]*\n", "", corefile, flags=re.M)
 anchor = "host.minikube.internal\n"
 if anchor not in corefile:
     sys.stderr.write("WARNING: could not find the minikube hosts block in CoreDNS Corefile; skipping.\n")
@@ -243,4 +249,4 @@ do
 done
 echo "    EOF"
 echo
-echo "Then verify, e.g.:  curl -s http://mdr.local.dh.unimaas.nl/ | head"
+echo "Then verify, e.g.:  curl -s http://mdr.${RIT_ENV}.dh.unimaas.nl/ | head"

@@ -38,6 +38,12 @@
 #                                Idempotent - re-run
 #                                after a git pull to roll out changes.
 #
+#                                DHDEV_OVERLAY=<name> selects the overlay to
+#                                apply (default 'dev' = *.dev.dh.unimaas.nl on
+#                                the shared dev server; 'local' = the original
+#                                *.local.dh.unimaas.nl setup for a developer's
+#                                own minikube).
+#
 #                                --profile <full|minimal> (default full):
 #                                'minimal' is the compose 'minimal' set -
 #                                iRODS (db, icat, ires-um, garage), keycloak,
@@ -603,8 +609,9 @@ cmd_build() {
   )
 }
 
-# Stages a copy of the dev overlay (generator file references stay valid via
-# repo symlinks). inject_atlassian_secrets replaces the ATLASSIAN_API_*
+# Stages a copy of the overlay named by DHDEV_OVERLAY (default 'dev';
+# generator file references stay valid via repo symlinks).
+# inject_atlassian_secrets replaces the ATLASSIAN_API_*
 # values in the staged secret env files with the real ones from
 # irods.secrets.cfg (local, gitignored via *.secrets.cfg); the committed
 # files keep their placeholders, so real credentials never land in git.
@@ -614,10 +621,10 @@ stage_dev_overlay() {
   # Sets STAGE_DIR in the caller's shell. No cleanup trap here: a RETURN
   # trap fires at the return of *every* function it is active in, which
   # would delete the stage before build_dev_overlay is done with it.
-  local t
+  local t overlay="${DHDEV_OVERLAY:-dev}"
   STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dhdev-overlay.XXXXXX")
   mkdir -p "$STAGE_DIR/k8s/overlays"
-  cp -a "$REPO_ROOT/k8s/overlays/dev" "$STAGE_DIR/k8s/overlays/dev"
+  cp -a "$REPO_ROOT/k8s/overlays/$overlay" "$STAGE_DIR/k8s/overlays/$overlay"
   # The dev kustomization resolves ../../base to $STAGE_DIR/k8s/base, and
   # base/ generator files resolve ../../ (resp. ../../../ from the overlay)
   # to the repo root - symlink the trees they read.
@@ -663,7 +670,7 @@ inject_proxy_env() {
   local overlay_dir="$1"
   local http_proxy_url="${2:-}"
   local https_proxy_url="${DHDEV_HTTPS_PROXY:-$http_proxy_url}"
-  local no_proxy_list="${DHDEV_NO_PROXY:-localhost,127.0.0.1,local.dh.unimaas.nl,.local.dh.unimaas.nl,.svc.cluster.local}"
+  local no_proxy_list="${DHDEV_NO_PROXY:-localhost,127.0.0.1,${DHDEV_OVERLAY:-dev}.dh.unimaas.nl,.${DHDEV_OVERLAY:-dev}.dh.unimaas.nl,.svc.cluster.local}"
   dev_overlay_proxy_injected=0
   [ -n "$http_proxy_url" ] || return 0
 
@@ -693,11 +700,11 @@ inject_proxy_env() {
 # Runs in the main shell so the dev_overlay_injected /
 # dev_overlay_proxy_injected flags survive for the caller.
 build_dev_overlay() {
-  local out_file="$1" proxy_url="${2:-}" rc=0
+  local out_file="$1" proxy_url="${2:-}" rc=0 overlay="${DHDEV_OVERLAY:-dev}"
   stage_dev_overlay
-  inject_atlassian_secrets "$STAGE_DIR/k8s/overlays/dev"
-  inject_proxy_env "$STAGE_DIR/k8s/overlays/dev" "$proxy_url"
-  kubectl kustomize "$STAGE_DIR/k8s/overlays/dev" --load-restrictor LoadRestrictionsNone > "$out_file" || rc=$?
+  inject_atlassian_secrets "$STAGE_DIR/k8s/overlays/$overlay"
+  inject_proxy_env "$STAGE_DIR/k8s/overlays/$overlay" "$proxy_url"
+  kubectl kustomize "$STAGE_DIR/k8s/overlays/$overlay" --load-restrictor LoadRestrictionsNone > "$out_file" || rc=$?
   rm -rf "$STAGE_DIR"
   STAGE_DIR=
   return "$rc"
@@ -831,7 +838,7 @@ cmd_dev_up() {
   fi
 
   log_section "traefik (Gateway API)"
-  "$SCRIPT_DIR/minikube-traefik.sh"
+  RIT_ENV="${DHDEV_OVERLAY:-dev}" "$SCRIPT_DIR/minikube-traefik.sh"
 
   if [ "$do_build" = 1 ]; then
     cmd_build --profile "$deploy_profile"
@@ -897,10 +904,10 @@ cmd_dev_up() {
     log_warn "some PVCs still Pending"
   fi
 
-  if getent hosts mdr.local.dh.unimaas.nl >/dev/null 2>&1; then
+  if getent hosts "mdr.${DHDEV_OVERLAY:-dev}.dh.unimaas.nl" >/dev/null 2>&1; then
     log_ok "/etc/hosts OK"
   else
-    log_warn "mdr.local.dh.unimaas.nl does not resolve yet - add the /etc/hosts block printed by the traefik step above first."
+    log_warn "mdr.${DHDEV_OVERLAY:-dev}.dh.unimaas.nl does not resolve yet - add the /etc/hosts block printed by the traefik step above first."
   fi
 
   printf '\n%s%s✓ dev overlay applied%s %s(first deployment includes the ~30-minute iRODS bootstrap)%s\n\n' \
@@ -909,7 +916,7 @@ cmd_dev_up() {
   printf '    %skubectl get pods -A -w%s\n' "$C_CYAN" "$C_RESET"
   printf '    %skubectl -n irods logs icat-0 --all-containers%s %s(when it is up)%s\n\n' "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET"
   printf '  %sThen verify:%s\n' "$C_BOLD" "$C_RESET"
-  printf '    %scurl -s http://mdr.local.dh.unimaas.nl/ | head%s\n' "$C_CYAN" "$C_RESET"
+  printf '    %scurl -s http://mdr.%s.dh.unimaas.nl/ | head%s\n' "$C_CYAN" "${DHDEV_OVERLAY:-dev}" "$C_RESET"
   printf '    %skubectl -n irods exec icat-0 -- iadmin whoami%s\n' "$C_CYAN" "$C_RESET"
 }
 
