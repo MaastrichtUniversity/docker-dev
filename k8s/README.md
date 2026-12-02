@@ -136,14 +136,14 @@ and are for validation and feature development, not load:
 - **`local`** — the original setup for running the stack on **your own
   machine**: the public hostnames use the `*.local.dh.unimaas.nl` family and
   resolve via /etc/hosts on the dev machine to the metallb LB IP (the block
-  the scripts print). Run it with `DHDEV_OVERLAY=local k8s/bin/dhdev.sh
-  dev-up`.
+  the scripts print). Run it with `RIT_ENV=local k8s/bin/dhdev.sh dev-up`
+  (also the fallback when RIT_ENV is unset).
 - **`dev`** — the same overlay for the **shared dev server**: the hostname
   family is `*.dev.dh.unimaas.nl` and public traffic arrives through the
   host's nginx gateway (`k8s/gateway-nginx/`, TLS terminated there with a
   test-only CA) — so other machines can reach the names on the normal ports
   as long as the DNS CNAMEs resolve to the server's LAN IP. Run it with
-  plain `k8s/bin/dhdev.sh dev-up`.
+  `RIT_ENV=dev k8s/bin/dhdev.sh dev-up`.
 
 `overlays/<env>/patches/` retargets every volume to minikube's `standard`
 StorageClass (the hostpath-backed `storage-provisioner` addon), shrinks
@@ -304,7 +304,9 @@ reachable only from the dev server itself. For the dev overlay the
 terminates TLS for the public names (test-only CA) and forwards to the LB
 IP — so a laptop on the LAN can open `https://app.mdr.dev.dh.unimaas.nl`
 directly, no port suffix: the DNS CNAMEs for the public names just have to
-resolve to the server's LAN IP.
+resolve to the server's LAN IP. `RIT_ENV=dev k8s/bin/dhdev.sh dev-up`
+deploys it automatically (generates the TLS if missing, then
+`docker compose up -d`); for manual setup or refresh:
 
 ```bash
 k8s/bin/gen-gateway-tls.sh                                     # CA + leaf with all 13 SANs

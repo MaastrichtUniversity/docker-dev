@@ -16,10 +16,13 @@ minikube metallb LB IP:80
 pods
 ```
 
-## Setup (one-off)
+## Setup
+
+`RIT_ENV=dev k8s/bin/dhdev.sh dev-up` does this automatically (TLS
+generation if missing, then `up -d`); for manual setup or refresh:
 
 ```bash
-k8s/bin/gen-gateway-tls.sh                        # CA + leaf with all 13 SANs (RIT_ENV=dev)
+RIT_ENV=dev k8s/bin/gen-gateway-tls.sh            # CA + leaf with all 13 SANs (dev family)
 docker compose -f k8s/gateway-nginx/docker-compose.yml up -d
 ```
 
@@ -53,6 +56,6 @@ the browser's certificate warning.
   routes on it, so no per-host config is needed.
 - The overlay's Gateway/HTTPRoute objects are HTTP-only: TLS for the
   public names is terminated here, not in Traefik.
-- `dhdev.sh` (DHDEV_OVERLAY=local) users on their own machines do not
+- `dhdev.sh` (RIT_ENV=local) users on their own machines do not
   need this container: they resolve the `*.local...` names to their own
   minikube's LB IP via /etc/hosts.

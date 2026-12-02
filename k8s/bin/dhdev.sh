@@ -31,18 +31,21 @@
 #                                (4 CPU / 8Gi / 80Gi), external image pulls +
 #                                local image build (skip with --no-build),
 #                                loadbalancer addon, Traefik with Gateway API
-#                                (minikube-traefik.sh), apply of the dev overlay
+#                                (minikube-traefik.sh), the host nginx gateway
+#                                for LAN clients (k8s/gateway-nginx/, dev
+#                                overlay only), apply of the dev overlay
 #                                (with the real ATLASSIAN_API_* credentials
 #                                from irods.secrets.cfg injected into the dev
 #                                secrets - local, gitignored), readiness checks.
 #                                Idempotent - re-run
 #                                after a git pull to roll out changes.
 #
-#                                DHDEV_OVERLAY=<name> selects the overlay to
-#                                apply (default 'dev' = *.dev.dh.unimaas.nl on
-#                                the shared dev server; 'local' = the original
+#                                RIT_ENV selects the overlay to apply:
+#                                RIT_ENV=dev = *.dev.dh.unimaas.nl on the
+#                                shared dev server; RIT_ENV=local (or RIT_ENV
+#                                unset/empty) = the original
 #                                *.local.dh.unimaas.nl setup for a developer's
-#                                own minikube).
+#                                own minikube.
 #
 #                                --profile <full|minimal> (default full):
 #                                'minimal' is the compose 'minimal' set -
@@ -401,6 +404,43 @@ cmd_pull_external() {
   )
 }
 
+# Host nginx gateway (k8s/gateway-nginx/): terminates TLS for the public
+# *.dev.dh.unimaas.nl names on the host's 80/443 (test-only CA from
+# k8s/tls/gateway/) and forwards them to the traefik metallb LB, so LAN
+# clients (laptops) reach the dev overlay without a port suffix. Dev overlay
+# only - the 'local' overlay resolves its names via /etc/hosts to the metallb
+# LB IP and does not need it.
+deploy_gateway_nginx() {
+  local overlay="$1"
+  if ! docker compose version >/dev/null 2>&1; then
+    log_err "docker compose (v2 plugin) not found - install it first: https://docs.docker.com/compose/install/"
+    return 1
+  fi
+  if [ ! -f "$REPO_ROOT/k8s/tls/gateway/gateway.crt" ] || [ ! -f "$REPO_ROOT/k8s/tls/gateway/gateway.key" ]; then
+    log_step "gateway TLS missing - generating (gen-gateway-tls.sh, RIT_ENV=$overlay)"
+    ensure_deps openssl || return 1
+    RIT_ENV="$overlay" "$SCRIPT_DIR/gen-gateway-tls.sh" || return 1
+  fi
+  log_step "deploying the host nginx gateway (k8s/gateway-nginx/)"
+  if ! docker compose -f "$REPO_ROOT/k8s/gateway-nginx/docker-compose.yml" up -d; then
+    log_err "gateway-nginx deployment failed (host port 80/443 already taken?)"
+    return 1
+  fi
+  if [ "$(docker inspect -f '{{.State.Running}}' dh-dev-gateway 2>/dev/null)" != "true" ]; then
+    log_err "gateway container 'dh-dev-gateway' is not running"
+    return 1
+  fi
+  local lb_ip gateway_up
+  lb_ip=$(kubectl -n default get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+  gateway_up=$(sed -n 's/^[[:space:]]*GATEWAY_UPSTREAM:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$REPO_ROOT/k8s/gateway-nginx/docker-compose.yml" | head -1)
+  if [ -n "$lb_ip" ] && [ "$gateway_up" != "$lb_ip:80" ]; then
+    log_warn "traefik LB IP is $lb_ip but GATEWAY_UPSTREAM in k8s/gateway-nginx/docker-compose.yml is '$gateway_up' - update it, then: docker compose -f k8s/gateway-nginx/docker-compose.yml up -d"
+  fi
+  log_ok "gateway-nginx running (host 80/443 -> traefik LB)"
+  return 0
+}
+
 bake_k8s_sources() {
   local reg=$1 tag=$2
   shift 2
@@ -604,7 +644,21 @@ cmd_build() {
   )
 }
 
-# Stages a copy of the overlay named by DHDEV_OVERLAY (default 'dev';
+# RIT_ENV is the source of truth for the overlay to apply:
+#   RIT_ENV=dev    -> k8s/overlays/dev    (*.dev.dh.unimaas.nl, shared dev server)
+#   RIT_ENV=local  -> k8s/overlays/local  (*.local.dh.unimaas.nl, own minikube)
+#   unset/empty    -> local (fallback)
+# Any other value is not a dev-up overlay - warn and fall back to local.
+resolve_overlay() {
+  case "${RIT_ENV:-}" in
+    dev|local) printf '%s\n' "$RIT_ENV" ;;
+    "")        printf 'local\n' ;;
+    *)         log_warn "RIT_ENV='$RIT_ENV' is not a dev-up overlay (dev|local) - falling back to 'local'"
+               printf 'local\n' ;;
+  esac
+}
+
+# Stages a copy of the overlay selected by RIT_ENV (default 'local';
 # generator file references stay valid via repo symlinks).
 # inject_atlassian_secrets replaces the ATLASSIAN_API_*
 # values in the staged secret env files with the real ones from
@@ -616,7 +670,8 @@ stage_dev_overlay() {
   # Sets STAGE_DIR in the caller's shell. No cleanup trap here: a RETURN
   # trap fires at the return of *every* function it is active in, which
   # would delete the stage before build_dev_overlay is done with it.
-  local t overlay="${DHDEV_OVERLAY:-dev}"
+  local t overlay
+  overlay=$(resolve_overlay)
   STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dhdev-overlay.XXXXXX")
   mkdir -p "$STAGE_DIR/k8s/overlays"
   cp -a "$REPO_ROOT/k8s/overlays/$overlay" "$STAGE_DIR/k8s/overlays/$overlay"
@@ -659,7 +714,8 @@ inject_atlassian_secrets() {
 # passes in). Runs in the main shell so the dev_overlay_injected flag
 # survives for the caller.
 build_dev_overlay() {
-  local out_file="$1" rc=0 overlay="${DHDEV_OVERLAY:-dev}"
+  local out_file="$1" rc=0 overlay
+  overlay=$(resolve_overlay)
   stage_dev_overlay
   inject_atlassian_secrets "$STAGE_DIR/k8s/overlays/$overlay"
   kubectl kustomize "$STAGE_DIR/k8s/overlays/$overlay" --load-restrictor LoadRestrictionsNone > "$out_file" || rc=$?
@@ -684,6 +740,10 @@ cmd_dev_up() {
     full|minimal) ;;
     *) log_err "unknown profile: '$deploy_profile' (use: full|minimal)"; exit 1 ;;
   esac
+
+  local overlay
+  overlay=$(resolve_overlay)
+  log_info "RIT_ENV='${RIT_ENV:-<unset>}' -> overlay '$overlay'"
 
   ensure_deps minikube kubectl docker git || exit 1
 
@@ -777,7 +837,14 @@ cmd_dev_up() {
   fi
 
   log_section "traefik (Gateway API)"
-  RIT_ENV="${DHDEV_OVERLAY:-dev}" "$SCRIPT_DIR/minikube-traefik.sh"
+  RIT_ENV="$overlay" "$SCRIPT_DIR/minikube-traefik.sh"
+
+  log_section "gateway-nginx (host LAN gateway)"
+  if [ "$overlay" = dev ]; then
+    deploy_gateway_nginx "$overlay" || exit 1
+  else
+    log_info "skipped - dev overlay only (LAN clients); 'local' resolves via /etc/hosts to the metallb LB IP"
+  fi
 
   if [ "$do_build" = 1 ]; then
     cmd_build --profile "$deploy_profile"
@@ -835,10 +902,10 @@ cmd_dev_up() {
     log_warn "some PVCs still Pending"
   fi
 
-  if getent hosts "mdr.${DHDEV_OVERLAY:-dev}.dh.unimaas.nl" >/dev/null 2>&1; then
+  if getent hosts "mdr.${overlay}.dh.unimaas.nl" >/dev/null 2>&1; then
     log_ok "/etc/hosts OK"
   else
-    log_warn "mdr.${DHDEV_OVERLAY:-dev}.dh.unimaas.nl does not resolve yet - add the /etc/hosts block printed by the traefik step above first."
+    log_warn "mdr.${overlay}.dh.unimaas.nl does not resolve yet - add the /etc/hosts block printed by the traefik step above first."
   fi
 
   printf '\n%s%s✓ dev overlay applied%s %s(first deployment includes the ~30-minute iRODS bootstrap)%s\n\n' \
@@ -847,7 +914,7 @@ cmd_dev_up() {
   printf '    %skubectl get pods -A -w%s\n' "$C_CYAN" "$C_RESET"
   printf '    %skubectl -n irods logs icat-0 --all-containers%s %s(when it is up)%s\n\n' "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET"
   printf '  %sThen verify:%s\n' "$C_BOLD" "$C_RESET"
-  printf '    %scurl -s http://mdr.%s.dh.unimaas.nl/ | head%s\n' "$C_CYAN" "${DHDEV_OVERLAY:-dev}" "$C_RESET"
+  printf '    %scurl -s http://mdr.%s.dh.unimaas.nl/ | head%s\n' "$C_CYAN" "$overlay" "$C_RESET"
   printf '    %skubectl -n irods exec icat-0 -- iadmin whoami%s\n' "$C_CYAN" "$C_RESET"
 }
 
