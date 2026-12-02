@@ -126,14 +126,12 @@ run_mock(){
           (cd ../docker-common && ./rit.sh up -d proxy) || return $?
         fi
         # Shared authentication is retained; no live catalog or MDR DB is recreated.
-#        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap mock-mdr-db || {
-        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap mdr || {
-#        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap || {
+        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap mdr-backend || {
           "${compose[@]}" logs --tail 40 keycloak >&2
           return 1
         }
         "${compose[@]}" up -d --build --wait --wait-timeout 300 mock-backend || return $?
-        "${compose[@]}" up -d --wait --wait-timeout 300 mock-mdr-web || {
+        "${compose[@]}" up -d --wait --wait-timeout 300 mdr-frontend || {
           "${compose[@]}" logs --tail 40 mdr >&2
           return 1
         }

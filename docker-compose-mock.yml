@@ -1,20 +1,42 @@
 # Use through ./rit.sh mock, together with the existing Compose files.
 services:
-  mdr:
-    depends_on: !override
-#      mock-mdr-db:
-#        condition: service_healthy
+  mdr-backend:
+    build:
+      context: externals/dh-mdr/poc/backend
+      dockerfile: Dockerfile
+      args:
+        - ENV_FILEBEAT_VERSION
+        - ENV_RULE_WRAPPER_VERSION
+        - SSL_ENV=${RIT_ENV} # Whether to add our own CA-certificate to the CA-rootstore
+    image: ${ENV_REGISTRY_HOST}/docker-dev/mdr:${ENV_TAG}
+    depends_on:
       mock-backend:
         condition: service_healthy
       keycloak:
         condition: service_healthy
+    volumes:
+      - mock_irods_ca:/mock-ca:ro
+      - ./externals/dh-mdr/app:/opt/app
+      - ./externals/dh-mdr/core:/opt/core
+      # This volume bind gets the code that is in your rule-wrapper local repository and adds it to MDR. This allows
+      # for PyCharm to auto-reload when you edit the irods-rule-wrapper code locally.
+      # If you want to use the irods-rule-wrapper code provided by the "ENV_RULE_WRAPPER_VERSION" variable in the .env file of this repository,
+      # comment the following line.
+      - ./externals/irods-rule-wrapper:/opt/src/irods-rule-wrapper
+      - ./externals/dh-python-irods-utils/dhpythonirodsutils:/usr/local/lib/python3.11/site-packages/dhpythonirodsutils
+    profiles: [ "frontend", "minimal", "full" ]
+    networks:
+      dh_default:
+        aliases:
+          - app.mdr.dh.local
+          - mock.mdr.api
+          - api
     env_file: !override
       - mdr.env
       - mock-backend/mdr.env
     environment:
       NO_PROXY: localhost,127.0.0.1,mock-backend,keycloak,ldap,.dh.local,.dh.unimaas.nl
       no_proxy: localhost,127.0.0.1,mock-backend,keycloak,ldap,.dh.local,.dh.unimaas.nl
-      GUNICORN_CMD_ARGS: --workers 2
       IRODS_HOST: mock-backend
       IRODS_PASS: ${MOCK_IRODS_PASSWORD:-mock}
       SSL_CERT_FILE: /mock-ca/ca.pem
@@ -26,16 +48,23 @@ services:
       MDR_POSTGRES_HOST: mock-mdr-db
     extra_hosts:
       - "keycloak.${RIT_ENV}.dh.unimaas.nl=172.21.1.100"
-    volumes:
-      - mock_irods_ca:/mock-ca:ro
-      - ./externals/dh-mdr/app:/opt/app
-      - ./externals/dh-mdr/core:/opt/core
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=5)"]
       interval: 5s
       timeout: 10s
       retries: 60
-      start_period: 15s
+      start_period: 3s
+  mdr-frontend:
+    build:
+      context: externals/dh-mdr/poc/frontend
+      dockerfile: Dockerfile
+    image: ${ENV_REGISTRY_HOST}/docker-dev/dh-mdr-frontend:dev
+    environment:
+      VITE_API_URL: "http://mock.mdr.api:8000"
+      VIRTUAL_HOST: app.mdr.${RIT_ENV}.dh.unimaas.nl
+      VIRTUAL_PORT: 80
+    networks:
+      - dh_default
   keycloak:
     volumes:
       - ./keycloak/dh_is_ready.sh:/dh_is_ready.sh:ro
@@ -44,22 +73,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 60
-
-
-  mock-mdr-web:
-    build:
-      context: externals/dh-mdr/poc/frontend
-      dockerfile: Dockerfile
-    image: ${ENV_REGISTRY_HOST}/docker-dev/dh-mdr-frontend:dev
-    ports:
-      - "5173:5173"
-    environment:
-      VITE_API_URL: "http://mock.mdr.api:8000"
-      VIRTUAL_HOST: app.mdr.${RIT_ENV}.dh.unimaas.nl
-      VIRTUAL_PORT: 80
-    networks:
-      - dh_default
-
   mock-backend:
     build: mock-backend
     environment:

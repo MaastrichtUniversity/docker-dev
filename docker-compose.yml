@@ -1,34 +1,4 @@
 services:
-  mdr:
-    build:
-      context: externals/dh-mdr/poc/backend
-      dockerfile: Dockerfile
-      args:
-        - ENV_FILEBEAT_VERSION
-        - ENV_RULE_WRAPPER_VERSION
-        - SSL_ENV=${RIT_ENV} # Whether to add our own CA-certificate to the CA-rootstore
-    image: ${ENV_REGISTRY_HOST}/docker-dev/mdr:${ENV_TAG}
-    depends_on:
-      - keycloak
-#      - mdr-db
-    env_file:
-      - irods.secrets.cfg
-      - mdr.env
-    volumes:
-      - static_content:/opt/staticfiles
-      # This volume bind gets the code that is in your rule-wrapper local repository and adds it to MDR. This allows
-      # for PyCharm to auto-reload when you edit the irods-rule-wrapper code locally.
-      # If you want to use the irods-rule-wrapper code provided by the "ENV_RULE_WRAPPER_VERSION" variable in the .env file of this repository,
-      # comment the following line.
-      - ./externals/irods-rule-wrapper:/opt/src/irods-rule-wrapper
-      - ./externals/dh-python-irods-utils/dhpythonirodsutils:/usr/local/lib/python3.11/site-packages/dhpythonirodsutils
-    profiles: ["frontend", "minimal", "full"]
-    networks:
-      dh_default:
-        aliases:
-          - app.mdr.dh.local
-          - mock.mdr.api
-          - api
   elastic:
     build:
       context: externals/dh-elasticsearch
@@ -239,21 +209,6 @@ services:
     profiles: ["backend-after-icat", "full", "minimal-after-icat"]
     networks:
       dh_default:
-  mdr-db:
-    image: postgres:${ENV_POSTGRES_VERSION}
-    hostname: mdr-db
-    environment:
-      POSTGRES_DB: mdr
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: foobar
-      LOGSPOUT: ignore
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-    profiles: ["frontend", "minimal", "full"]
-    networks:
-      dh_default:
-        aliases:
-          - mdr-db.dh.local
   help-center-backend:
     build:
       context: externals/dh-help-center/backend
