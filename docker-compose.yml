@@ -1,7 +1,7 @@
 services:
   mdr:
     build:
-      context: externals/dh-mdr
+      context: externals/dh-mdr/poc/backend
       dockerfile: Dockerfile
       args:
         - ENV_FILEBEAT_VERSION
@@ -10,7 +10,7 @@ services:
     image: ${ENV_REGISTRY_HOST}/docker-dev/mdr:${ENV_TAG}
     depends_on:
       - keycloak
-      - mdr-db
+#      - mdr-db
     env_file:
       - irods.secrets.cfg
       - mdr.env
@@ -27,6 +27,8 @@ services:
       dh_default:
         aliases:
           - app.mdr.dh.local
+          - mock.mdr.api
+          - api
   elastic:
     build:
       context: externals/dh-elasticsearch

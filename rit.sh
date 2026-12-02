@@ -126,12 +126,14 @@ run_mock(){
           (cd ../docker-common && ./rit.sh up -d proxy) || return $?
         fi
         # Shared authentication is retained; no live catalog or MDR DB is recreated.
-        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap mock-mdr-db || {
+#        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap mock-mdr-db || {
+        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap mdr || {
+#        "${compose[@]}" up -d --wait --wait-timeout 300 keycloak ldap || {
           "${compose[@]}" logs --tail 40 keycloak >&2
           return 1
         }
         "${compose[@]}" up -d --build --wait --wait-timeout 300 mock-backend || return $?
-        "${compose[@]}" up -d --wait --wait-timeout 300 mdr || {
+        "${compose[@]}" up -d --wait --wait-timeout 300 mock-mdr-web || {
           "${compose[@]}" logs --tail 40 mdr >&2
           return 1
         }
@@ -396,4 +398,4 @@ cat irods.secrets.cfg >> .env_with_secrets
 # Assuming docker-compose is available in the PATH
 log $DBG "$0 [docker compose \"$ARGS\"]"
 
-docker compose --env-file .env_with_secrets -f docker-compose.yml -f docker-compose-irods.yml --profile full $ARGS
+docker compose --env-file .env_with_secrets -f docker-compose.yml -f docker-compose-irods.yml -f docker-compose-mock.yml --profile full $ARGS
