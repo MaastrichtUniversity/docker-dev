@@ -2,6 +2,14 @@
 # Generates the k8s dev TLS material (test-only, like the committed
 # irods/*/test-dev-ssl-certs for the compose stack) into irods/k8s-ssl-certs/.
 #
+# The CA and the leaves are local material (ca.pem, ca.key and the leaves
+# are gitignored). Every run issues a FRESH CA key pair and re-signs every
+# leaf - an existing pair is never reused. That also heals a stale ca.pem
+# (e.g. the committed compose-era file restored by a git checkout, which
+# breaks every leaf chain: clients fail the handshake with 'tlsv1 alert
+# unknown ca'). NOTE: the CA rotates on every run, so after regenerating
+# the TLS secrets and the client images (which bake ca.pem) need a roll.
+#
 # SANs are the k8s Service FQDNs the pods actually use now (the old
 # .dh.local names no longer resolve; see k8s/dh-local-worklist.md):
 #   icat.irods.svc.cluster.local
@@ -23,22 +31,18 @@ mkdir -p "$OUT"
 
 CA_SUBJ="/O=DataHub Maastricht/OU=k8s-dev/CN=DataHub k8s dev test CA"
 
-if [[ ! -f "$OUT/ca.key" ]]; then
-    echo "INFO: generating CA"
-    openssl genrsa -out "$OUT/ca.key" 2048
-    # keyUsage is REQUIRED: Python >= 3.10 default SSL contexts enable
-    # X509_STRICT, which rejects CA certs without keyCertSign, and a full
-    # chain check requires the CA to carry a subjectKeyIdentifier and the
-    # leaves an authorityKeyIdentifier ('Missing Authority Key Identifier').
-    openssl req -x509 -new -nodes -key "$OUT/ca.key" -sha256 -days 3650 \
-        -subj "$CA_SUBJ" \
-        -addext "basicConstraints=critical,CA:TRUE" \
-        -addext "keyUsage=critical,keyCertSign,cRLSign" \
-        -addext "subjectKeyIdentifier=hash" \
-        -out "$OUT/ca.pem"
-else
-    echo "INFO: reusing existing CA ($OUT/ca.key)"
-fi
+echo "INFO: generating a fresh CA key pair (any existing pair is replaced)"
+openssl genrsa -out "$OUT/ca.key" 2048
+# keyUsage is REQUIRED: Python >= 3.10 default SSL contexts enable
+# X509_STRICT, which rejects CA certs without keyCertSign, and a full
+# chain check requires the CA to carry a subjectKeyIdentifier and the
+# leaves an authorityKeyIdentifier ('Missing Authority Key Identifier').
+openssl req -x509 -new -nodes -key "$OUT/ca.key" -sha256 -days 3650 \
+    -subj "$CA_SUBJ" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -addext "subjectKeyIdentifier=hash" \
+    -out "$OUT/ca.pem"
 
 if [[ ! -f "$OUT/dhparams.pem" ]]; then
     echo "INFO: generating DH params (may take a minute)"
@@ -47,7 +51,7 @@ fi
 
 leaf() {
     local name=$1 fqdn=$2
-    echo "INFO: leaf $name ($fqdn)"
+    echo "INFO: signing leaf $name ($fqdn)"
     openssl req -new -newkey rsa:2048 -nodes -keyout "$OUT/$name.key" \
         -subj "/O=DataHub Maastricht/OU=k8s-dev/CN=$fqdn" -out "$OUT/$name.csr"
     openssl x509 -req -in "$OUT/$name.csr" \

@@ -75,9 +75,11 @@
 # Dependencies: minikube and kubectl are checked on every run and installed
 # automatically (user-local, into ~/.local/bin, no sudo) when missing; set
 # DHDEV_NO_INSTALL=1 for check-only. docker and git are check-only.
-# `minikube start` passes the corporate proxy to the node container via
-# --docker-env with a no_proxy covering the cluster-local ranges (see the
-# start block in cmd_dev_up and the Troubleshooting row in k8s/README.md).
+# `minikube start` (dev overlay only) passes the corporate proxy to the
+# node container via --docker-env with a no_proxy covering the cluster-local
+# ranges; the local overlay (direct internet access) starts without proxy
+# env (see the start block in cmd_dev_up and the Troubleshooting row in
+# k8s/README.md).
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -319,31 +321,41 @@ cmd_externals_git() {
   return "$fail"
 }
 
-# Ensure the k8s dev iRODS TLS certs exist before building images (which bake
-# ca.pem into client images) or applying the dev overlay. Root .gitignore
-# excludes *.crt/*.key, so a fresh clone only has ca.pem + dhparams.pem.
+# Ensure the k8s dev iRODS TLS certs are present and consistent before
+# building images (which bake ca.pem into client images) or applying the
+# overlay. gen-irods-tls.sh issues a FRESH CA pair on every run and rotates
+# the CA, so it runs only when the material is missing (fresh clone) or
+# inconsistent (e.g. a committed ca.pem that no longer matches the local
+# pair - the leaves would not chain and every iRODS client handshake fails
+# with 'tlsv1 alert unknown ca'). A consistent set is left alone so a plain
+# re-run does not rotate the CA out from under the running pods.
 ensure_irods_tls() {
   local cert_dir=$REPO_ROOT/irods/k8s-ssl-certs
-  local missing=0 f
+  local regen=0 why=''
   for f in \
-    ca.pem dhparams.pem \
-    icat.crt icat.key \
-    ires-hnas-um.crt ires-hnas-um.key \
-    ires-hnas-azm.crt ires-hnas-azm.key \
-    garage1.crt garage1.key \
-    garage2.crt garage2.key
+    ca.pem ca.key dhparams.pem \
+    icat.crt ires-hnas-um.crt ires-hnas-azm.crt \
+    garage1.crt garage2.crt
   do
     if [ ! -f "$cert_dir/$f" ]; then
-      missing=1
+      regen=1; why="missing $f"
       break
     fi
   done
-  if [ "$missing" = 1 ]; then
+  if [ "$regen" = 0 ] && ! openssl verify -CAfile "$cert_dir/ca.pem" "$cert_dir/icat.crt" >/dev/null 2>&1; then
+    regen=1; why="leaf does not chain to the CA (stale ca.pem?)"
+  fi
+  if [ "$regen" = 0 ] && ! openssl x509 -in "$cert_dir/ca.pem" -noout -pubkey 2>/dev/null | cmp -s - <(openssl pkey -in "$cert_dir/ca.key" -pubout); then
+    regen=1; why="ca.pem does not match ca.key (stale file)"
+  fi
+  if [ "$regen" = 1 ]; then
     log_section "iRODS dev TLS certs"
-    log_info "missing cert files in irods/k8s-ssl-certs/ - running gen-irods-tls.sh"
+    log_info "regenerating: ${why:-unknown}"
     ensure_deps openssl || exit 1
     "$SCRIPT_DIR/gen-irods-tls.sh" "$cert_dir"
-    log_ok "generated iRODS dev TLS certs"
+    log_ok "generated fresh iRODS dev TLS certs (CA rotated - TLS secrets and the CA-baked client images need a roll)"
+  else
+    log_ok "iRODS dev TLS certs consistent - reusing"
   fi
 }
 
@@ -860,19 +872,28 @@ cmd_dev_up() {
             || log_err "could not create docker network minikube@192.168.49.0/24 (subnet in use by another network? - check: docker network ls)"
           ;;
     esac
-    # Corporate proxy (UM): the node container inherits the docker daemon's
-    # proxy env, whose NO_PROXY lacks the cluster-local ranges - so the
-    # kubelet routes its apiserver traffic (192.168.49.2:6443) through the
-    # proxy, never registers the node, and kubeadm init dies with
-    # 'nodes "minikube" not found' (GUEST_START). --docker-env sets the node
-    # container env explicitly: 192.168.49.0/24 = node/LB range,
-    # 10.96.0.0/12 = service CIDR, 10.244.0.0/16 = pod CIDR, plus the
-    # corporate bypass domains. NOTE: --docker-env only applies at node
-    # creation - if these values change, run `minikube delete` first.
-    minikube start --cpus 4 --memory 8192 --disk-size 80g --driver=docker \
-      --docker-env http_proxy="http://proxy.unimaas.nl:3128/" \
-      --docker-env https_proxy="http://proxy.unimaas.nl:3128/" \
-      --docker-env no_proxy="localhost,127.0.0.1,192.168.49.0/24,10.96.0.0/12,10.244.0.0/16,.dh.local,.unimaas.nl,.datahubmaastricht.nl,epic-pid.storage.surfsara.nl"
+    # Corporate proxy (UM) - dev overlay only: the shared dev server sits
+    # behind the corporate proxy and direct egress hangs. The node container
+    # inherits the docker daemon's proxy env, whose NO_PROXY lacks the
+    # cluster-local ranges - so the kubelet routes its apiserver traffic
+    # (192.168.49.2:6443) through the proxy, never registers the node, and
+    # kubeadm init dies with 'nodes "minikube" not found' (GUEST_START).
+    # --docker-env sets the node container env explicitly:
+    # 192.168.49.0/24 = node/LB range, 10.96.0.0/12 = service CIDR,
+    # 10.244.0.0/16 = pod CIDR, plus the corporate bypass domains. NOTE:
+    # --docker-env only applies at node creation - if these values change,
+    # run `minikube delete` first. The local overlay (developer machines
+    # with direct internet access) starts WITHOUT proxy env - the corporate
+    # proxy is unreachable outside the corporate network and would break
+    # egress (image pulls etc.) there.
+    if [ "$overlay" = dev ]; then
+      minikube start --cpus 4 --memory 8192 --disk-size 80g --driver=docker \
+        --docker-env http_proxy="http://proxy.unimaas.nl:3128/" \
+        --docker-env https_proxy="http://proxy.unimaas.nl:3128/" \
+        --docker-env no_proxy="localhost,127.0.0.1,192.168.49.0/24,10.96.0.0/12,10.244.0.0/16,.dh.local,.unimaas.nl,.datahubmaastricht.nl,epic-pid.storage.surfsara.nl"
+    else
+      minikube start --cpus 4 --memory 8192 --disk-size 80g --driver=docker
+    fi
   fi
 
   # Hard fail if the node ended up on a different subnet - the metallb pool,

@@ -166,6 +166,17 @@ spec:
                 cp /tmp/hosts /etc/hosts
                 rm -f /tmp/hosts
               }
+              # Trust the iRODS test CA for the in-pod C/Python clients (the
+              # post-install test_put, the 'ils' liveness probe, the
+              # python-irodsclient rulesets): they verify the server against
+              # the OpenSSL default store unless ssl_ca_chain is set. The
+              # staging secret carries the CA (key name = the env below).
+              install -m 0644 "/opt/irods_ssl_staging/${ENV_IRODS_SSL_CA_CERTIFICATE}" \
+                  /usr/local/share/ca-certificates/irods-dev-ca.crt && \
+              update-ca-certificates || {
+                echo "ERROR: installing the iRODS test CA into the system trust store failed" >&2
+                exit 1
+              }
               if [ ! -e /var/lib/irods/.irods_installed ] && [ -e /var/lib/irods/scripts/setup_irods.py.orig ]; then
                 rm -f /var/lib/irods/version.json
                 cp -a /var/lib/irods/scripts/setup_irods.py.orig /var/lib/irods/scripts/setup_irods.py

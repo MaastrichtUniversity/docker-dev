@@ -1,5 +1,7 @@
-# CA private material stays local (like the compose test-dev-ssl-certs dirs,
-# which only commit the public side). gen-irods-tls.sh reuses it if present,
-# or regenerates the whole set.
+# All k8s dev TLS material is local: bin/gen-irods-tls.sh issues a fresh
+# CA pair on every run. ca.pem must NOT be committed - a stale committed
+# copy is restored on git pull over the local CA and breaks every leaf
+# chain (iRODS clients fail with 'tlsv1 alert unknown ca').
+ca.pem
 ca.key
 ca.srl
