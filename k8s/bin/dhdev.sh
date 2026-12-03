@@ -37,7 +37,12 @@
 #                                (with the real ATLASSIAN_API_* credentials
 #                                from irods.secrets.cfg injected into the dev
 #                                secrets - local, gitignored), readiness checks.
-#                                Idempotent - re-run
+#                                icat/ires-hnas take the same secret: a first
+#                                boot is refused without irods.secrets.cfg
+#                                (no placeholder iRODS bootstrap), and a
+#                                re-run that changes the secret waits for the
+#                                bootstrap to finish and rolls the statefulsets
+#                                itself (no manual rollout). Idempotent - re-run
 #                                after a git pull to roll out changes.
 #
 #                                RIT_ENV selects the overlay to apply:
@@ -712,16 +717,82 @@ inject_atlassian_secrets() {
 
 # Writes the kustomize build of the staged overlay to $1 (a file the caller
 # passes in). Runs in the main shell so the dev_overlay_injected flag
-# survives for the caller.
+# survives for the caller. Also keeps the staged (injected)
+# irods-secrets-cfg env file in IRODS_CFG_STAGE_FILE so the caller can
+# compare it against the dh-irods-secrets-cfg secret in the cluster: env is
+# snapshotted into pods at start, so a changed secret means the running
+# icat/ires-hnas need a roll.
 build_dev_overlay() {
   local out_file="$1" rc=0 overlay
   overlay=$(resolve_overlay)
   stage_dev_overlay
   inject_atlassian_secrets "$STAGE_DIR/k8s/overlays/$overlay"
   kubectl kustomize "$STAGE_DIR/k8s/overlays/$overlay" --load-restrictor LoadRestrictionsNone > "$out_file" || rc=$?
+  IRODS_CFG_STAGE_FILE=
+  if [ -f "$STAGE_DIR/k8s/overlays/$overlay/secrets/irods-secrets-cfg.env" ]; then
+    IRODS_CFG_STAGE_FILE=$(mktemp "${TMPDIR:-/tmp}/dhdev-irods-cfg.XXXXXX")
+    cp "$STAGE_DIR/k8s/overlays/$overlay/secrets/irods-secrets-cfg.env" "$IRODS_CFG_STAGE_FILE"
+  fi
   rm -rf "$STAGE_DIR"
   STAGE_DIR=
   return "$rc"
+}
+
+# Roll the iRODS statefulsets (icat, ires-hnas-um, ires-hnas-azm) after the
+# one-time bootstrap is done. A mid-bootstrap restart is unsafe: the icat
+# init container re-evaluates the vault state against a half-populated DB,
+# which risks a broken re-bootstrap. Readiness is /dh_is_ready.sh, which only
+# passes once the dev mockup is complete, so waiting for Ready pods is
+# exactly "bootstrap finished". Rolls in dependency order (icat first; the
+# iRES bootstrap waits on iCAT). $1 = reason (for the log). Returns 1 (and
+# prints the manual commands) if the bootstrap is not Ready within
+# $DHDEV_IRODS_BOOTSTRAP_TIMEOUT (default 2700s).
+roll_irods_after_bootstrap() {
+  local reason="$1" s manual=''
+  local -a sts=()
+  for s in icat ires-hnas-um ires-hnas-azm; do
+    kubectl -n irods get statefulset "$s" >/dev/null 2>&1 && sts+=("$s")
+  done
+  if [ "${#sts[@]}" -eq 0 ]; then
+    log_info "no iRODS statefulsets in the cluster - nothing to roll"
+    return 0
+  fi
+  local timeout=${DHDEV_IRODS_BOOTSTRAP_TIMEOUT:-2700}
+  local deadline now tick=0 ready
+  deadline=$(( $(date +%s) + timeout ))
+  log_step "waiting for the iRODS bootstrap to finish before rolling icat/ires-hnas ($reason; timeout: $(( timeout / 60 )) min)"
+  while :; do
+    ready=0
+    for s in "${sts[@]}"; do
+      if [ "$(kubectl -n irods get pod "$s-0" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = "True" ]; then
+        ready=$(( ready + 1 ))
+      fi
+    done
+    [ "$ready" -eq "${#sts[@]}" ] && break
+    now=$(date +%s)
+    if [ "$now" -ge "$deadline" ]; then
+      log_err "timed out after $(( timeout / 60 )) min waiting for the iRODS bootstrap ($ready/${#sts[@]} ready)."
+      printf '  %sWatch the bootstrap:%s kubectl -n irods logs icat-0 --all-containers\n' "$C_CYAN" "$C_RESET" >&2
+      for s in "${sts[@]}"; do manual="$manual statefulset/$s"; done
+      printf '  %sThen roll manually:%s\n' "$C_CYAN" "$C_RESET" >&2
+      printf '    %skubectl -n irods rollout restart%s%s\n' "$C_CYAN" "$manual" "$C_RESET" >&2
+      return 1
+    fi
+    if [ $(( tick % 4 )) -eq 0 ]; then
+      log_info "still waiting for the iRODS bootstrap: $ready/${#sts[@]} ready (~$(( (deadline - now) / 60 )) min left)"
+    fi
+    tick=$(( tick + 1 ))
+    sleep 15
+  done
+  log_ok "iRODS bootstrap finished - rolling icat/ires-hnas with the new secret"
+  for s in "${sts[@]}"; do
+    kubectl -n irods rollout restart "statefulset/$s" || return 1
+    kubectl -n irods rollout status "statefulset/$s" --timeout=20m || {
+      log_err "rollout of statefulset/$s did not finish in 20 min - check: kubectl -n irods logs $s-0 --all-containers"
+      return 1
+    }
+  done
+  log_ok "icat/ires-hnas rolled"
 }
 
 cmd_dev_up() {
@@ -853,10 +924,32 @@ cmd_dev_up() {
   log_section "applying dev overlay (profile: $deploy_profile)"
   local build_manifest build
   build_manifest=$(mktemp "${TMPDIR:-/tmp}/dhdev-manifest.XXXXXX")
-  trap 'rm -f "${tmp_env:-}" "${build_manifest:-}"' RETURN
+  trap 'rm -f "${tmp_env:-}" "${build_manifest:-}" "${IRODS_CFG_STAGE_FILE:-}"' RETURN
   build_dev_overlay "$build_manifest"
   build=$(<"$build_manifest")
   rm -f "$build_manifest"
+
+  # The dh-irods-secrets-cfg secret also feeds icat/ires-hnas (env is
+  # snapshotted into pods at start). Compare the in-cluster copy against the
+  # staged (injected) one before applying, to decide whether the iRODS
+  # statefulsets need a roll after the apply. The secret carries the raw
+  # irods.secrets.cfg file, whose content determines every env key.
+  local irods_cfg_desired_b64="" irods_cfg_current_b64="" irods_first_boot=0
+  if [ -n "${IRODS_CFG_STAGE_FILE:-}" ]; then
+    irods_cfg_desired_b64=$(base64 < "$IRODS_CFG_STAGE_FILE" | tr -d '\n')
+    irods_cfg_current_b64=$(kubectl -n irods get secret dh-irods-secrets-cfg \
+      -o go-template='{{index .data "irods.secrets.cfg"}}' 2>/dev/null || true)
+  fi
+  [ -z "$irods_cfg_current_b64" ] && irods_first_boot=1
+
+  if [ "$irods_first_boot" = 1 ] && [ "${dev_overlay_injected:-0}" != 1 ]; then
+    log_err "irods.secrets.cfg is missing or has empty ATLASSIAN_API_* - refusing to start iRODS with the committed placeholder secrets."
+    printf '  On a first boot the placeholder would ride with the icat/ires-hnas pods through the ~30-minute\n' >&2
+    printf '  bootstrap, and only a manual rollout afterwards could replace it. Fix the cfg and re-run:\n\n' >&2
+    printf '    %sk8s/bin/dhdev.sh dev-up%s %s(irods.secrets.cfg at the repo root - k8s/README.md, "What you need")%s\n' "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET" >&2
+    exit 1
+  fi
+
   if [ "$deploy_profile" = minimal ]; then
     # workloads (and their Services) that only the 'full' profile needs
     # carry the label datahub.dh/profile=full
@@ -885,9 +978,15 @@ cmd_dev_up() {
         kubectl -n "$ns" rollout restart "$wl"
       fi
     done
-    printf '  %sNOTE:%s irods-secrets-cfg / irods-common-env also feed icat/ires-hnas. Do NOT restart them mid-bootstrap;\n' "$C_YELLOW" "$C_RESET"
-    printf '        once iRODS is up:\n'
-    printf '        %skubectl -n irods rollout restart statefulset/icat statefulset/ires-hnas-um statefulset/ires-hnas-azm%s\n' "$C_CYAN" "$C_RESET"
+  fi
+
+  # icat/ires-hnas take the same secret but cannot be rolled mid-bootstrap.
+  if [ -n "$irods_cfg_current_b64" ] && [ "$irods_cfg_current_b64" != "$irods_cfg_desired_b64" ]; then
+    roll_irods_after_bootstrap "the iRODS secret changed" || exit 1
+  elif [ "$irods_first_boot" = 1 ]; then
+    log_ok "first boot - icat/ires-hnas start with the injected secret, no iRODS roll needed"
+  else
+    log_ok "irods-secrets-cfg unchanged - icat/ires-hnas already run with the current secret, no iRODS roll needed"
   fi
 
   log_section "waiting for PVCs to bind (standard)"

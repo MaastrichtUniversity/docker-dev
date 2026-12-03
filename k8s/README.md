@@ -172,9 +172,12 @@ dev/local.
 
   `dev-up` injects these into the dev overlay **at build time**, into a
   temp copy — the committed files keep their placeholders, so real
-  values never reach git. Without it the stack comes up, but
-  `admin-tools-backend` and `help-center-backend` crash-loop with Jira
-  `401 Unauthorized`.
+  values never reach git. `dev-up` refuses a **first boot** (iRODS not
+  running yet) without it: the placeholder would ride with the
+  `icat`/`ires-hnas-*` pods through the ~30-minute bootstrap and only a
+  manual rollout afterwards could replace it. On a running stack the
+  placeholders come up as usual, but `admin-tools-backend` and
+  `help-center-backend` crash-loop with Jira `401 Unauthorized`.
 - **sudo** for the one `/etc/hosts` edit (step 2 below).
 
 ### Step 1 — spin up (one command)
@@ -220,9 +223,13 @@ That is the whole flow. In order it:
    `overlays/dev/` with the real `ATLASSIAN_API_*` values injected
    (see _What you need_). If any value was injected, the consuming
    workloads (`admin-tools-backend`, `help-center-backend`, `mdr`) are
-   rolled so the new env actually reaches the pods; the note also says
-   to roll `icat`/`ires-hnas-*` yourself once iRODS is up (their env
-   comes from the same `irods-secrets-cfg` secret).
+   rolled so the new env actually reaches the pods. `icat`/`ires-hnas-*`
+   take the same `irods-secrets-cfg` secret, but they are rolled only
+   when the secret actually changed — then the script waits for the
+   bootstrap to finish (override with `DHDEV_IRODS_BOOTSTRAP_TIMEOUT`,
+   default 2700s) and rolls the statefulsets itself; no manual rollout
+   is needed. On a first boot the pods start with the injected secret
+   directly, so there is nothing to roll.
 8. **PVCs are waited for** (all must bind to `standard`) and
    `/etc/hosts` resolution is checked.
 
@@ -247,7 +254,10 @@ the /etc/hosts names (a `localhost` Host header is rejected).
 ### Step 3 — first deployment: the iRODS bootstrap (~30 min)
 
 The first apply includes a full iRODS bootstrap (DB init,
-`setup_irods.py`, ruleset compile, dev mockup data). Watch it:
+`setup_irods.py`, ruleset compile, dev mockup data). It runs with the
+injected secrets already in place, so **no manual `icat`/`ires-hnas-*`
+rollout is needed after it** — the script only rolls the iRODS
+statefulsets itself when a later re-run changes the secret. Watch it:
 
 ```
 kubectl get pods -A -w
