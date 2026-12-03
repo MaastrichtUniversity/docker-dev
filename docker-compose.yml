@@ -32,12 +32,14 @@ services:
       context: externals/dh-elasticsearch
       dockerfile: Dockerfile
     image: ${ENV_REGISTRY_HOST}/docker-dev/elastic:${ENV_TAG}
+    restart: on-failure
     environment:
       ingest.geoip.downloader.enabled: "false"
       discovery.type: single-node
       ES_JAVA_OPTS: -Xms512m -Xmx512m
       ELASTIC_PASSWORD: ${ENV_ELASTIC_PASSWORD}
       xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false" # The proxy terminates HTTPS.
       VIRTUAL_HOST: elastic.${RIT_ENV}.dh.unimaas.nl
       VIRTUAL_PORT: 9200
     volumes:
