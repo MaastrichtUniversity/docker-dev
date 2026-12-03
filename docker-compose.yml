@@ -80,8 +80,9 @@ services:
     environment:
       VIRTUAL_HOST: keycloak.${RIT_ENV}.dh.unimaas.nl
       VIRTUAL_PORT: 8080
-      KEYCLOAK_USER: admin
-      KEYCLOAK_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HTTP_RELATIVE_PATH: /auth
       RIT_ENV: ${RIT_ENV}
       LDAP_ADMIN_PASSWORD: "admin"
     volumes:
@@ -89,33 +90,44 @@ services:
       - ./keycloak/realm-export.json:/tmp/realm-export.json
       - ./keycloak/users.json:/tmp/users.json
       - ./keycloak/import.sh:/tmp/import.sh
-      - ./keycloak/startup.sh:/opt/jboss/startup-scripts/startup.sh
-      - ./keycloak/datahub-keycloak-theme:/opt/jboss/keycloak/themes/datahub
+      - ./keycloak/datahub-keycloak-theme:/opt/keycloak/themes/datahub
     ports:
       # TODO: Find a better way to support both mdr->keycloak container traffic and browser->keycloak client traffic
       - "8080:8080" # In order to bypass nginx-virtual-proxy while being redirected during Saml logins
     depends_on:
-      - ldap
+      ldap:
+        condition: service_healthy
     profiles: ["backend", "minimal", "full"]
     networks:
       dh_default:
         aliases:
           - keycloak.dh.local
   ldap:
-    image: osixia/openldap:1.3.0
+    image: osixia/openldap:2.6.15
     hostname: ldap
     environment:
-      LDAP_ORGANISATION: "DataHub Maastricht"
-      LDAP_DOMAIN: "datahubmaastricht.nl"
-      LDAP_BASE_DN: ""
-      LDAP_ADMIN_PASSWORD: "admin"
+      OPENLDAP_BOOTSTRAP_ORGANIZATION: "DataHub Maastricht"
+      OPENLDAP_BOOTSTRAP_SUFFIX: "dc=datahubmaastricht,dc=nl"
+      # Hash of the development bind password ("admin").
+      OPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED: "{ARGON2}$$argon2id$$v=19$$m=7168,t=5,p=1$$t7gs1USBdw66Gp+VyuncPQ$$dnU+Srhf0iTkg7cr4tYRLY3XNUvmy1m63AU4c1Rpsq4"
+      OPENLDAP_BOOTSTRAP_SCHEMAS: "core.ldif cosine.ldif inetorgperson.ldif nis.ldif"
+      OPENLDAP_URLS: "ldap://:389 ldaps://:636 ldapi:///"
       LOGSTASH_TAGS: LDAP
-    command: [--copy-service]
     ports:
       - "389:389"
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - ./ldap/ldif_custom:/container/service/slapd/assets/config/bootstrap/ldif/custom/
+      # OpenLDAP loads the standard schemas at 30; load the custom schemas after them.
+      - ./ldap/ldif_custom/01_eduMember.ldif:/container/services/openldap-bootstrap/assets/ldif/config/custom/31_eduMember.ldif:ro
+      - ./ldap/ldif_custom/02_openLdapEduperson-201602DV.ldif:/container/services/openldap-bootstrap/assets/ldif/config/custom/32_openLdapEduperson-201602DV.ldif:ro
+      - ./ldap/ldif_custom/03_voperson.ldif:/container/services/openldap-bootstrap/assets/ldif/config/custom/33_voperson.ldif:ro
+      - ./ldap/ldif_custom/09_groupOfMembers.ldif:/container/services/openldap-bootstrap/assets/ldif/config/custom/39_groupOfMembers.ldif:ro
+      - ./ldap/ldif_custom/99_ldap-datahubmaastricht-nl.ldif:/container/services/openldap-bootstrap/assets/ldif/data/custom/99_ldap-datahubmaastricht-nl.ldif:ro
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://127.0.0.1:389", "-b", "", "-s", "base", "namingContexts"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
     profiles: ["backend", "minimal", "full", "backend-after-icat"]
     networks:
       dh_default:
