@@ -7,7 +7,7 @@
 #                                and check for the SURF credentials the dev
 #                                overlay embeds for epicpid (not in the
 #                                public repo - must be placed manually).
-#                                With extra git args (e.g. checkout 2027.1,
+#                                With extra git args (e.g. checkout kubernetes,
 #                                status, branch, pull --rebase, clone):
 #                                run that git command across every repo in
 #                                externals/ (replaces rit.sh / lib-dh.sh).
@@ -85,6 +85,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 EXTERNALS_DIR=$REPO_ROOT/externals
+EXTERNALS_DEFAULT_BRANCH=${EXTERNALS_DEFAULT_BRANCH:-kubernetes}
 SURF_DIR=$EXTERNALS_DIR/epicpid-microservice/credentials
 SURF_FILES="305_21_T12996_USER01_UM_privkey.pem
 305_21_T12996_USER01_UM_certificate_only.pem"
@@ -247,8 +248,9 @@ cmd_externals() {
         log_warn "$name - pull failed (dirty tree or no upstream), keeping as-is"
       fi
     else
-      printf '  %s%s+ clone%s  %s\n' "$C_BOLD" "$C_CYAN" "$C_RESET" "$name"
-      git clone --quiet "$url" "$EXTERNALS_DIR/$name" || {
+      printf '  %s%s+ clone%s  %s (%s)\n' "$C_BOLD" "$C_CYAN" "$C_RESET" "$name" "$EXTERNALS_DEFAULT_BRANCH"
+      git clone --quiet -b "$EXTERNALS_DEFAULT_BRANCH" "$url" "$EXTERNALS_DIR/$name" 2>/dev/null \
+        || git clone --quiet "$url" "$EXTERNALS_DIR/$name" || {
         log_err "clone of $url failed"
         fail=1
       }
@@ -280,7 +282,7 @@ cmd_externals() {
 
 # Standalone git runner across all external repos (replaces lib-dh.sh's
 # run_repo_action). Passes extra git args verbatim to each repo, e.g.:
-#   k8s/bin/dhdev.sh externals checkout 2027.1
+#   k8s/bin/dhdev.sh externals checkout kubernetes
 #   k8s/bin/dhdev.sh externals status -sb
 #   k8s/bin/dhdev.sh externals pull --rebase
 #   k8s/bin/dhdev.sh externals clone
@@ -302,6 +304,12 @@ cmd_externals_git() {
     if [ "$1" = "clone" ]; then
       if [ -d "$EXTERNALS_DIR/$name/.git" ]; then
         log_info "already cloned, skipping"
+      elif [ "$#" -eq 1 ]; then
+        if ! git clone -b "$EXTERNALS_DEFAULT_BRANCH" "$url" "$EXTERNALS_DIR/$name" 2>/dev/null \
+          && ! git clone "$url" "$EXTERNALS_DIR/$name"; then
+          log_warn "git clone failed for $name"
+          fail=1
+        fi
       elif ! git clone "${@:2}" "$url" "$EXTERNALS_DIR/$name"; then
         log_warn "git clone failed for $name"
         fail=1
