@@ -1,0 +1,239 @@
+# shortcut: force imagePullPolicy: Always on app workloads in tst while
+# deploying mutable branch tags (e.g. :kubernetes). Remove this patch once
+# tst deployments use immutable Git tags.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: icat
+  namespace: irods
+spec:
+  selector: {}
+  template:
+    spec:
+      initContainers:
+        - name: wait-db
+          imagePullPolicy: Always
+        - name: clean-shm
+          imagePullPolicy: Always
+        - name: install-ruleset
+          imagePullPolicy: Always
+      containers:
+        - name: icat
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ires-hnas-um
+  namespace: irods
+spec:
+  selector: {}
+  template:
+    spec:
+      initContainers:
+        - name: wait-icat
+          imagePullPolicy: Always
+        - name: garage-setup
+          imagePullPolicy: Always
+        - name: clean-shm
+          imagePullPolicy: Always
+        - name: install-ruleset
+          imagePullPolicy: Always
+      containers:
+        - name: ires
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ires-hnas-azm
+  namespace: irods
+spec:
+  selector: {}
+  template:
+    spec:
+      initContainers:
+        - name: wait-icat
+          imagePullPolicy: Always
+        - name: clean-shm
+          imagePullPolicy: Always
+        - name: install-ruleset
+          imagePullPolicy: Always
+      containers:
+        - name: ires
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: epicpid
+  namespace: irods
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: epicpid
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sram-sync
+  namespace: irods
+spec:
+  selector: {}
+  template:
+    spec:
+      initContainers:
+        - name: wait-icat
+          imagePullPolicy: Always
+      containers:
+        - name: sram-sync
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elastic
+  namespace: external
+spec:
+  selector: {}
+  template:
+    spec:
+      initContainers:
+        - name: chown-data
+          imagePullPolicy: Always
+      containers:
+        - name: elastic
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mdr
+  namespace: external
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: mdr
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: davrods
+  namespace: external
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: davrods
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: davrods-upload
+  namespace: external
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: davrods-upload
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mdr-home
+  namespace: external
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: mdr-home
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: help-center-backend
+  namespace: public
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: help-center-backend
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: help-center
+  namespace: public
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: help-center
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dh-home
+  namespace: public
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: dh-home
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: internal
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: keycloak
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin-tools-backend
+  namespace: internal
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: admin-tools-backend
+          imagePullPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin-tools
+  namespace: internal
+spec:
+  selector: {}
+  template:
+    spec:
+      containers:
+        - name: admin-tools
+          imagePullPolicy: Always
