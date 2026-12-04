@@ -252,6 +252,9 @@ spec:
     spec:
       imagePullSecrets:
         - $patch: delete
+      initContainers:
+        - name: wait-db
+          imagePullPolicy: Never
       containers:
         - name: admin-tools-backend
           imagePullPolicy: Never

@@ -27,6 +27,37 @@ spec:
           type: Unconfined
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: wait-db
+          # same image as the main container (kustomize rewrites both)
+          image: registry.prod.dh.unimaas.nl/docker-dev/admin-tools-backend:latest
+          command:
+            - python3
+            - -u
+            - -c
+            - |
+              import os, time, psycopg2
+              while True:
+                  try:
+                      conn = psycopg2.connect(
+                          host=os.environ["DB_HOST"],
+                          port=os.environ.get("DB_PORT", "5432"),
+                          dbname=os.environ["DB_NAME"],
+                          user=os.environ["DB_USER"],
+                          password=os.environ["DB_PASSWORD"],
+                          connect_timeout=5,
+                      )
+                      conn.close()
+                      print("INFO: admin-tools-db is ready")
+                      break
+                  except Exception as exc:
+                      print(f"INFO: waiting for admin-tools-db ({os.environ['DB_HOST']}): {exc}")
+                      time.sleep(3)
+          envFrom:
+            - configMapRef:
+                name: admin-tools-backend-env
+            - secretRef:
+                name: admin-tools-secrets
       containers:
         - name: admin-tools-backend
           # Overlay rewrites this to <registry>/docker-dev/admin-tools-backend:<tag>

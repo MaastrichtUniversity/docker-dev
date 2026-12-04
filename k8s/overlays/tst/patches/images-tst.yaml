@@ -221,6 +221,9 @@ spec:
   selector: {}
   template:
     spec:
+      initContainers:
+        - name: wait-db
+          imagePullPolicy: Always
       containers:
         - name: admin-tools-backend
           imagePullPolicy: Always
