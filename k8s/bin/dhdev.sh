@@ -18,8 +18,8 @@
 #                                minikube's Docker daemon so imagePullPolicy:
 #                                Never works for every pod.
 #
-#   k8s/bin/dhdev.sh build       build all compose images directly inside
-#                                minikube's Docker daemon, keeping the
+#   k8s/bin/dhdev.sh build       build all images directly inside minikube's
+#                                Docker daemon (no docker-compose), keeping the
 #                                registry.prod.dh.unimaas.nl/docker-dev/*:latest
 #                                tags (so they can be pushed when needed) without
 #                                pulling from the remote registry. Supports
@@ -468,47 +468,26 @@ bake_k8s_sources() {
     [ "${#only[@]}" -eq 0 ] && return 0
     for s in "${only[@]}"; do
       case "$target:$s" in
-        epicpid:epicpid|sram-sync:sram-sync|faker:faker|mdr:mdr|admin-tools-backend:admin-tools-backend|davrods:davrods|davrods-upload:davrods-upload|icat:icat|ires-hnas:ires-hnas*) return 0 ;;
+        sram-sync:sram-sync|faker:faker|mdr:mdr|admin-tools-backend:admin-tools-backend|davrods:davrods|davrods-upload:davrods-upload|icat:icat|ires-hnas:ires-hnas*) return 0 ;;
       esac
     done
     return 1
   }
 
-  if _wants_bake epicpid; then
-    log_step "baking source into $reg/docker-dev/epicpid:$tag"
-    docker build -t "$reg/docker-dev/epicpid:$tag" -f - "$REPO_ROOT/externals/epicpid-microservice" <<EOF
-FROM $reg/docker-dev/epicpid:$tag
-COPY EPICMicroservice.py /opt/app/EPICMicroservice.py
-COPY pid /opt/app/pid
-EOF
-  fi
-
   if _wants_bake sram-sync; then
-    log_step "baking source into $reg/docker-dev/sram-sync:$tag"
+    log_step "baking local irods-rule-wrapper into $reg/docker-dev/sram-sync:$tag"
     # Install irods-rule-wrapper from the local externals checkout into the
-    # image (replaces the compose bind-mount / upstream pip install).
+    # image (overrides the upstream pip install from Dockerfile).
     local sram_stage
     sram_stage=$(mktemp -d)
-    mkdir -p "$sram_stage"
-    cp -a "$REPO_ROOT/externals/sram-sync" "$sram_stage/sram-sync"
     cp -a "$REPO_ROOT/externals/irods-rule-wrapper" "$sram_stage/irods-rule-wrapper"
     rm -rf "$sram_stage/irods-rule-wrapper/.git"
     docker build -t "$reg/docker-dev/sram-sync:$tag" -f - "$sram_stage" <<EOF
 FROM $reg/docker-dev/sram-sync:$tag
-COPY sram-sync/*.py /opt/app/
 COPY irods-rule-wrapper/ /tmp/irods-rule-wrapper/
 RUN pip3 install --no-cache-dir /tmp/irods-rule-wrapper && rm -rf /tmp/irods-rule-wrapper
 EOF
     rm -rf "$sram_stage"
-  fi
-
-  if _wants_bake faker; then
-    log_step "baking source into $reg/docker-dev/faker:$tag"
-    docker build -t "$reg/docker-dev/faker:$tag" -f - "$REPO_ROOT/externals/dh-faker" <<EOF
-FROM $reg/docker-dev/faker:$tag
-COPY *.py *.ini /opt/
-COPY assets /opt/assets
-EOF
   fi
 
   if _wants_bake mdr; then
@@ -596,6 +575,74 @@ EOF
   fi
 }
 
+# Build one image directly from its standalone Dockerfile (no docker-compose).
+# Contexts and Dockerfile paths match docker-jenkins/pipelines/build-k3s-images.groovy
+# plus the repo-local keycloak and garage-init images.
+build_service_image() {
+  local svc=$1 reg=$2 tag=$3 ssl_env=$4
+  local img="$reg/docker-dev/$svc:$tag"
+  log_step "building $img"
+  case "$svc" in
+    mdr)
+      docker build -t "$img" --build-arg "SSL_ENV=$ssl_env" \
+        -f "$EXTERNALS_DIR/dh-mdr/Dockerfile" "$EXTERNALS_DIR/dh-mdr" ;;
+    elastic)
+      docker build -t "$img" \
+        -f "$EXTERNALS_DIR/dh-elasticsearch/Dockerfile" "$EXTERNALS_DIR/dh-elasticsearch" ;;
+    faker)
+      docker build -t "$img" --build-arg "SSL_ENV=$ssl_env" \
+        -f "$EXTERNALS_DIR/dh-faker/docker/Dockerfile" "$EXTERNALS_DIR/dh-faker" ;;
+    keycloak)
+      docker build -t "$img" \
+        -f "$REPO_ROOT/keycloak/Dockerfile" "$REPO_ROOT/keycloak" ;;
+    davrods)
+      docker build -t "$img" --build-arg "SSL_ENV=$ssl_env" \
+        -f "$EXTERNALS_DIR/rit-davrods/Dockerfile" "$EXTERNALS_DIR/rit-davrods" ;;
+    davrods-upload)
+      docker build -t "$img" --build-arg "SSL_ENV=$ssl_env" \
+        --build-arg VHOST_FILE=upload-davrods-vhost.conf \
+        --build-arg FILEBEAT_CONFIG_FILE=filebeat-upload.yml \
+        --build-arg ALLOWED_METHODS_FILE=allowed_methods_upload.conf \
+        -f "$EXTERNALS_DIR/rit-davrods/Dockerfile" "$EXTERNALS_DIR/rit-davrods" ;;
+    epicpid)
+      docker build -t "$img" \
+        -f "$EXTERNALS_DIR/epicpid-microservice/docker/Dockerfile" "$EXTERNALS_DIR/epicpid-microservice" ;;
+    sram-sync)
+      docker build -t "$img" --build-arg "SSL_ENV=$ssl_env" \
+        -f "$EXTERNALS_DIR/sram-sync/Dockerfile" "$EXTERNALS_DIR/sram-sync" ;;
+    icat)
+      docker build -t "$img" --target icat \
+        -f "$EXTERNALS_DIR/dh-irods/irods-base/Dockerfile" "$EXTERNALS_DIR/dh-irods" ;;
+    ires-hnas)
+      docker build -t "$img" --target ires-hnas \
+        -f "$EXTERNALS_DIR/dh-irods/irods-base/Dockerfile" "$EXTERNALS_DIR/dh-irods" ;;
+    garage-init)
+      docker build -t "$img" \
+        -f "$REPO_ROOT/irods/garage/Dockerfile" "$REPO_ROOT/irods/garage" ;;
+    help-center-backend)
+      docker build -t "$img" \
+        -f "$EXTERNALS_DIR/dh-help-center/backend/Dockerfile" "$EXTERNALS_DIR/dh-help-center/backend" ;;
+    help-center)
+      docker build -t "$img" --target dev \
+        -f "$EXTERNALS_DIR/dh-help-center/frontend/Dockerfile" "$EXTERNALS_DIR/dh-help-center/frontend" ;;
+    dh-home)
+      docker build -t "$img" --target dev \
+        -f "$EXTERNALS_DIR/dh-home/Dockerfile" "$EXTERNALS_DIR/dh-home" ;;
+    dh-mdr-home)
+      docker build -t "$img" --target dev \
+        -f "$EXTERNALS_DIR/dh-mdr-home/Dockerfile" "$EXTERNALS_DIR/dh-mdr-home" ;;
+    admin-tools-backend)
+      docker build -t "$img" --build-arg "SSL_ENV=$ssl_env" \
+        -f "$EXTERNALS_DIR/dh-admin-tools/backend/Dockerfile" "$EXTERNALS_DIR/dh-admin-tools/backend" ;;
+    admin-tools)
+      docker build -t "$img" --target dev \
+        -f "$EXTERNALS_DIR/dh-admin-tools/frontend/Dockerfile" "$EXTERNALS_DIR/dh-admin-tools/frontend" ;;
+    *)
+      log_err "unknown build service: '$svc'"
+      return 1 ;;
+  esac
+}
+
 cmd_build() {
   local deploy_profile=full
   local -a services=()
@@ -613,10 +660,6 @@ cmd_build() {
   esac
 
   ensure_deps minikube docker || exit 1
-  if ! docker compose version >/dev/null 2>&1; then
-    log_err "docker compose (v2 plugin) not found - install it first: https://docs.docker.com/compose/install/"
-    exit 1
-  fi
 
   local profile=${MINIKUBE_PROFILE:-minikube}
   if ! minikube -p "$profile" ip >/dev/null 2>&1; then
@@ -626,38 +669,41 @@ cmd_build() {
 
   ensure_irods_tls
 
-  local -a profile_flags=(--profile full --profile faker)
-  if [ "$deploy_profile" = minimal ]; then
-    profile_flags=(--profile minimal --profile minimal-after-icat)
+  local -a targets=()
+  if [ "${#services[@]}" -gt 0 ]; then
+    local s
+    for s in "${services[@]}"; do
+      # Normalize legacy compose service names to canonical image names.
+      case "$s" in
+        dh-faker)                 s=faker ;;
+        mdr-home)                 s=dh-mdr-home ;;
+        ires-hnas-um|ires-hnas-azm) s=ires-hnas ;;
+      esac
+      targets+=("$s")
+    done
+  elif [ "$deploy_profile" = minimal ]; then
+    targets=(mdr elastic keycloak epicpid sram-sync icat ires-hnas garage-init)
+  else
+    targets=(mdr elastic keycloak epicpid sram-sync icat ires-hnas garage-init
+             faker davrods davrods-upload help-center-backend help-center
+             dh-home dh-mdr-home admin-tools-backend admin-tools)
   fi
-
-  local secrets_src=$REPO_ROOT/irods.secrets.cfg
-  if [ ! -f "$secrets_src" ]; then
-    secrets_src=$REPO_ROOT/k8s/overlays/dev/secrets/irods-secrets-cfg.env
-  fi
-
-  local tmp_env
-  tmp_env=$(mktemp)
-  trap 'rm -f "${tmp_env:-}"' RETURN
-  cat "$REPO_ROOT/.env" > "$tmp_env"
-  printf '\n' >> "$tmp_env"
-  cat "$secrets_src" >> "$tmp_env"
 
   local reg tag
-  reg=$(awk -F= '/^ENV_REGISTRY_HOST=/{print $2}' "$REPO_ROOT/.env" | tail -n1 | tr -d '"\r')
-  tag=$(awk -F= '/^ENV_TAG=/{print $2}' "$REPO_ROOT/.env" | tail -n1 | tr -d '"\r')
+  reg=$(awk -F= '/^ENV_REGISTRY_HOST=/{print $2}' "$REPO_ROOT/.env" 2>/dev/null | tail -n1 | tr -d '"\r')
+  tag=$(awk -F= '/^ENV_TAG=/{print $2}' "$REPO_ROOT/.env" 2>/dev/null | tail -n1 | tr -d '"\r')
   reg=${ENV_REGISTRY_HOST:-${reg:-registry.prod.dh.unimaas.nl}}
   tag=${ENV_TAG:-${tag:-latest}}
 
   log_section "building dev images (profile: $deploy_profile)"
   (
-    export RIT_ENV=${RIT_ENV:-local}
+    local ssl_env=${RIT_ENV:-local}
     eval "$(minikube -p "$profile" docker-env)"
-    cd "$REPO_ROOT"
-    docker compose --env-file "$tmp_env" \
-      -f docker-compose.yml -f docker-compose-irods.yml \
-      "${profile_flags[@]}" build "${services[@]}"
-    bake_k8s_sources "$reg" "$tag" "${services[@]}"
+    local svc
+    for svc in "${targets[@]}"; do
+      build_service_image "$svc" "$reg" "$tag" "$ssl_env"
+    done
+    bake_k8s_sources "$reg" "$tag" "${targets[@]}"
   )
 }
 
