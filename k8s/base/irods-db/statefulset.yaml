@@ -31,7 +31,7 @@ spec:
       containers:
         - name: postgres
           # Overlay rewrites this to the mirrored registry image
-          image: postgres:17.10-alpine
+          image: postgres:17.12-alpine3.24
           # Same command override as docker-compose-irods.yml
           args: ["postgres", "-c", "standard_conforming_strings=off"]
           env:

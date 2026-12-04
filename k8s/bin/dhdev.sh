@@ -411,7 +411,7 @@ cmd_pull_external() {
     log_section "pulling external images (minikube Docker)"
 
     log_step "PostgreSQL (irods-db, mdr-db, admin-tools-db)"
-    docker pull postgres:17.10-alpine
+    docker pull postgres:17.12-alpine3.24
 
     log_step "Garage (garage1, garage2, garage-setup)"
     docker pull dxflrs/garage:v2.3.0
