@@ -54,7 +54,6 @@ configMapGenerator:
   - name: icat-bootstrap
     namespace: irods
     files:
-      - bootstrap.sh=./irods/config/icat-bootstrap.sh
       - ../../irods/icat/dh_is_ready.sh
       - ../../keycloak/users.json
   - name: icat-dmfs
@@ -85,14 +84,6 @@ configMapGenerator:
       - ../../externals/irods-helper-cmd/enable-ingest-zone.sh
       - ../../externals/irods-helper-cmd/name-to-sid.py
       - ../../externals/irods-helper-cmd/remove-ingest-zone-access.sh
-  - name: ires-um-bootstrap
-    namespace: irods
-    files:
-      - bootstrap.sh=./irods/config/ires-bootstrap.sh
-  - name: ires-azm-bootstrap
-    namespace: irods
-    files:
-      - bootstrap.sh=./irods/config/ires-bootstrap.sh
   - name: ires-um-hooks
     namespace: irods
     files:

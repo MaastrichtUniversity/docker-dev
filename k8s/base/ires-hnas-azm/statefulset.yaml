@@ -266,9 +266,6 @@ spec:
               mountPath: /mnt
             - name: zones
               mountPath: /mnt/ingest/zones
-            - name: ires-azm-bootstrap
-              mountPath: /opt/irods/bootstrap.sh
-              subPath: bootstrap.sh
             - name: ires-azm-hooks
               mountPath: /opt/irods/hooks
               readOnly: true
@@ -283,10 +280,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 512Mi
-        - name: ires-azm-bootstrap
-          configMap:
-            name: ires-azm-bootstrap
-            defaultMode: 0755
         - name: ires-azm-hooks
           configMap:
             name: ires-azm-hooks
@@ -312,7 +305,7 @@ spec:
           configMap:
             name: irods-helpers
             defaultMode: 0755
-        # Keep after `zones` (index 5) so dev overlay JSON patch stays valid.
+        # Keep after `zones` (index 4) so dev/local overlay JSON patch stays valid.
         - name: kube-api-access
           projected:
             defaultMode: 0444

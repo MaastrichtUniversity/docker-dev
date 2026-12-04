@@ -325,10 +325,7 @@ spec:
               mountPath: /mnt
             - name: zones
               mountPath: /mnt/ingest/zones
-            # k8s equivalents of the compose bind mounts
-            - name: ires-um-bootstrap
-              mountPath: /opt/irods/bootstrap.sh
-              subPath: bootstrap.sh
+            # k8s equivalents of the compose bind mounts (bootstrap.sh is baked into the image)
             - name: ires-um-hooks
               mountPath: /opt/irods/hooks
               readOnly: true
@@ -344,10 +341,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 512Mi
-        - name: ires-um-bootstrap
-          configMap:
-            name: ires-um-bootstrap
-            defaultMode: 0755
         - name: ires-um-hooks
           configMap:
             name: ires-um-hooks

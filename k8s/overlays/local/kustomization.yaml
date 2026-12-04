@@ -46,7 +46,7 @@ patches:
       name: ires-hnas-um
     patch: |-
       - op: replace
-        path: /spec/template/spec/volumes/9
+        path: /spec/template/spec/volumes/8
         value:
           name: zones
           hostPath:
@@ -57,7 +57,7 @@ patches:
       name: ires-hnas-azm
     patch: |-
       - op: replace
-        path: /spec/template/spec/volumes/5
+        path: /spec/template/spec/volumes/4
         value:
           name: zones
           hostPath:

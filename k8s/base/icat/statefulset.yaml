@@ -298,10 +298,7 @@ spec:
               mountPath: /var/lib/irods
             - name: rules
               mountPath: /rules
-            # Overrides that docker-compose bind-mounted
-            - name: icat-bootstrap
-              mountPath: /opt/irods/bootstrap.sh
-              subPath: bootstrap.sh
+            # Overrides that docker-compose bind-mounted (bootstrap.sh is baked into the image)
             - name: icat-bootstrap
               mountPath: /dh_is_ready.sh
               subPath: dh_is_ready.sh
