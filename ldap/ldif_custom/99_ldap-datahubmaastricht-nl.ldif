@@ -34,8 +34,6 @@
 # 3. Add to ICAT bootstrap_irods.sh if required
 
 
-version: 1
-
 ################################################
 dn: dc=flat,dc=datahubmaastricht,dc=nl
 objectclass: organizationalUnit

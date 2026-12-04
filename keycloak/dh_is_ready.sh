@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-STATE_FILE="/var/run/dh_import_state"
+STATE_FILE="/tmp/dh_import_state"
 
 state="READY"
 
@@ -17,8 +17,8 @@ fi
 
 # TODO: We could also do something like this here. Although it's expensive and increases dependency on custom mock env..
 #
-#  id=$(/opt/jboss/keycloak/bin/kcadm.sh get users -r django -q username=auser | jq -r '.[].id')
-#  auser_group_check=$(/opt/jboss/keycloak/bin/kcadm.sh get "users/${id}/groups" -r django | jq '[.[] | select(.name | contains("mumc.m4i-nanoscopy.@all"))] | length')
+#  id=$(/opt/keycloak/bin/kcadm.sh get users -r django -q username=auser | jq -r '.[].id')
+#  auser_group_check=$(/opt/keycloak/bin/kcadm.sh get "users/${id}/groups" -r django | jq '[.[] | select(.name | contains("mumc.m4i-nanoscopy.@all"))] | length')
 #
 #  if [[ "$auser_group_check" -ne 1 ]]; then
 #    state="NOT READY"
