@@ -4,7 +4,7 @@ FROM quay.io/keycloak/keycloak:26.8.2 AS keycloak
 FROM registry.access.redhat.com/ubi9/ubi:9.9 AS sqlite-update
 # Update the RPM database and libraries together. SQLite uses the existing system library path.
 RUN --mount=from=keycloak,source=/var/lib/rpm,target=/base-rpmdb \
-    mkdir -p /patched/var/lib/rpm \
+    mkdir -p /patched/var/lib/rpm /patched/usr/lib64 \
     && cp -a /base-rpmdb/. /patched/var/lib/rpm/ \
     && dnf -y --installroot=/patched --releasever=9 --setopt=reposdir=/etc/yum.repos.d \
         --setopt=tsflags=noscripts,notriggers upgrade sqlite-libs
@@ -18,10 +18,9 @@ ADD --chmod=0644 --checksum=sha256:b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01
 
 # Baked in for k8s (docker compose bind-mounted these instead):
 # the entrypoint startup.sh runs import.sh, which imports realm/users.
-ADD ./realm-export.json /tmp/realm-export.json
-ADD ./users.json /tmp/users.json
-ADD ./import.sh /tmp/import.sh
-RUN chmod +x /tmp/import.sh
+COPY ./realm-export.json /tmp/realm-export.json
+COPY ./users.json /tmp/users.json
+COPY --chmod=0755 ./import.sh /tmp/import.sh
 COPY ./datahub-keycloak-theme /opt/keycloak/themes/datahub
 
 COPY --from=jq /jq /usr/local/bin/jq
