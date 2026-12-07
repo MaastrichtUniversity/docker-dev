@@ -3,8 +3,9 @@ FROM quay.io/keycloak/keycloak:26.8.2 AS keycloak
 
 FROM registry.access.redhat.com/ubi9/ubi:9.9 AS sqlite-update
 # Update the RPM database and libraries together. SQLite uses the existing system library path.
+# Create the library copy source even when DNF has no update to install.
 RUN --mount=from=keycloak,source=/var/lib/rpm,target=/base-rpmdb \
-    mkdir -p /patched/var/lib/rpm \
+    mkdir -p /patched/var/lib/rpm /patched/usr/lib64 \
     && cp -a /base-rpmdb/. /patched/var/lib/rpm/ \
     && dnf -y --installroot=/patched --releasever=9 --setopt=reposdir=/etc/yum.repos.d \
         --setopt=tsflags=noscripts,notriggers upgrade sqlite-libs
