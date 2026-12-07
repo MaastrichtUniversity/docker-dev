@@ -486,6 +486,8 @@ bake_k8s_sources() {
     log_step "baking local irods-rule-wrapper into $reg/docker-dev/sram-sync:$tag"
     # Install irods-rule-wrapper from the local externals checkout into the
     # image (overrides the upstream pip install from Dockerfile).
+    # --no-deps: runtime image is multi-stage without git, and all deps
+    # (including VCS deps like cedar-parsing-utils) are already in /opt/venv.
     local sram_stage
     sram_stage=$(mktemp -d)
     cp -a "$REPO_ROOT/externals/irods-rule-wrapper" "$sram_stage/irods-rule-wrapper"
@@ -493,26 +495,28 @@ bake_k8s_sources() {
     docker build -t "$reg/docker-dev/sram-sync:$tag" -f - "$sram_stage" <<EOF
 FROM $reg/docker-dev/sram-sync:$tag
 COPY irods-rule-wrapper/ /tmp/irods-rule-wrapper/
-RUN pip3 install --no-cache-dir /tmp/irods-rule-wrapper && rm -rf /tmp/irods-rule-wrapper
+RUN pip3 install --no-cache-dir --no-deps --force-reinstall /tmp/irods-rule-wrapper && rm -rf /tmp/irods-rule-wrapper
 EOF
     rm -rf "$sram_stage"
   fi
 
   if _wants_bake mdr; then
-    log_step "baking irods-rule-wrapper and dhpythonirodsutils into $reg/docker-dev/mdr:$tag"
+    log_step "baking irods-rule-wrapper and dh-python-irods-utils into $reg/docker-dev/mdr:$tag"
     local mdr_stage
     mdr_stage=$(mktemp -d)
-    mkdir -p "$mdr_stage/irods-rule-wrapper" "$mdr_stage/dhpythonirodsutils"
+    mkdir -p "$mdr_stage/irods-rule-wrapper" "$mdr_stage/dh-python-irods-utils"
     cp -a "$REPO_ROOT/externals/irods-rule-wrapper/." "$mdr_stage/irods-rule-wrapper/"
-    cp -a "$REPO_ROOT/externals/dh-python-irods-utils/dhpythonirodsutils/." "$mdr_stage/dhpythonirodsutils/"
-    rm -rf "$mdr_stage/irods-rule-wrapper/.git"
+    cp -a "$REPO_ROOT/externals/dh-python-irods-utils/." "$mdr_stage/dh-python-irods-utils/"
+    rm -rf "$mdr_stage/irods-rule-wrapper/.git" "$mdr_stage/dh-python-irods-utils/.git"
     docker build -t "$reg/docker-dev/mdr:$tag" -f - "$mdr_stage" <<EOF
 FROM $reg/docker-dev/mdr:$tag
 COPY irods-rule-wrapper/ /opt/src/irods-rule-wrapper/
-# Install irods-rule-wrapper from the local externals checkout into the image
-# (replaces the compose bind-mount).
-RUN pip install --no-cache-dir /opt/src/irods-rule-wrapper
-COPY dhpythonirodsutils/ /usr/local/lib/python3.11/site-packages/dhpythonirodsutils/
+COPY dh-python-irods-utils/ /tmp/dh-python-irods-utils/
+# Install from the local externals checkouts into the active venv
+# (replaces the compose bind-mounts). --no-deps avoids invoking git in the
+# multi-stage runtime image; all deps are already installed in /opt/venv.
+RUN pip install --no-cache-dir --no-deps --force-reinstall /opt/src/irods-rule-wrapper /tmp/dh-python-irods-utils \
+ && rm -rf /tmp/dh-python-irods-utils
 EOF
     rm -rf "$mdr_stage"
   fi
