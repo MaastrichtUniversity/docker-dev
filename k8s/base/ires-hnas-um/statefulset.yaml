@@ -291,20 +291,20 @@ spec:
             exec:
               command: ["/dh_is_ready.sh"]
             initialDelaySeconds: 10
-            periodSeconds: 15
-            timeoutSeconds: 10
-            failureThreshold: 120
+            periodSeconds: 30
+            timeoutSeconds: 30
+            failureThreshold: 60
           readinessProbe:
             exec:
               command: ["/dh_is_ready.sh"]
-            periodSeconds: 15
-            timeoutSeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 30
             failureThreshold: 3
           livenessProbe:
             exec:
               command: ["/bin/bash", "-c", "su irods -c 'ils >/dev/null'"]
-            periodSeconds: 30
-            timeoutSeconds: 15
+            periodSeconds: 45
+            timeoutSeconds: 30
             failureThreshold: 6
           volumeMounts:
             - name: dshm

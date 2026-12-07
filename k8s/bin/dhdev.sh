@@ -329,42 +329,135 @@ cmd_externals_git() {
   return "$fail"
 }
 
-# Ensure the k8s dev iRODS TLS certs are present and consistent before
-# building images (which bake ca.pem into client images) or applying the
-# overlay. gen-irods-tls.sh issues a FRESH CA pair on every run and rotates
-# the CA, so it runs only when the material is missing (fresh clone) or
-# inconsistent (e.g. a committed ca.pem that no longer matches the local
-# pair - the leaves would not chain and every iRODS client handshake fails
-# with 'tlsv1 alert unknown ca'). A consistent set is left alone so a plain
-# re-run does not rotate the CA out from under the running pods.
-ensure_irods_tls() {
-  local cert_dir=$REPO_ROOT/irods/k8s-ssl-certs
-  local regen=0 why=''
+# Validate that $1 contains a complete, self-consistent k8s iRODS TLS bundle
+# (all 5 leaf cert+key pairs, ca.pem with X509_STRICT CA extensions, dhparams).
+# ca.key is optional so a bundle restored from the cluster secrets is valid
+# without storing the CA private key in Kubernetes; if ca.key IS present it
+# must match ca.pem. Sets irods_tls_invalid_reason on failure.
+irods_tls_dir_is_valid() {
+  local dir="$1" f leaf ca_text
+  irods_tls_invalid_reason=""
   for f in \
-    ca.pem ca.key dhparams.pem \
-    icat.crt ires-hnas-um.crt ires-hnas-azm.crt \
-    garage1.crt garage2.crt
+    ca.pem dhparams.pem \
+    icat.crt icat.key \
+    ires-hnas-um.crt ires-hnas-um.key \
+    ires-hnas-azm.crt ires-hnas-azm.key \
+    garage1.crt garage1.key \
+    garage2.crt garage2.key
   do
-    if [ ! -f "$cert_dir/$f" ]; then
-      regen=1; why="missing $f"
-      break
+    if [ ! -s "$dir/$f" ]; then
+      irods_tls_invalid_reason="missing $f"
+      return 1
     fi
   done
-  if [ "$regen" = 0 ] && ! openssl verify -CAfile "$cert_dir/ca.pem" "$cert_dir/icat.crt" >/dev/null 2>&1; then
-    regen=1; why="leaf does not chain to the CA (stale ca.pem?)"
+  ca_text=$(openssl x509 -in "$dir/ca.pem" -noout -text 2>/dev/null || true)
+  if ! grep -q "CA:TRUE" <<<"$ca_text" \
+     || ! grep -q "Certificate Sign" <<<"$ca_text" \
+     || ! grep -q "Subject Key Identifier" <<<"$ca_text"; then
+    irods_tls_invalid_reason="ca.pem lacks X509_STRICT CA extensions"
+    return 1
   fi
-  if [ "$regen" = 0 ] && ! openssl x509 -in "$cert_dir/ca.pem" -noout -pubkey 2>/dev/null | cmp -s - <(openssl pkey -in "$cert_dir/ca.key" -pubout); then
-    regen=1; why="ca.pem does not match ca.key (stale file)"
+  if [ -f "$dir/ca.key" ]; then
+    if ! openssl x509 -in "$dir/ca.pem" -noout -pubkey 2>/dev/null \
+         | cmp -s - <(openssl pkey -in "$dir/ca.key" -pubout 2>/dev/null); then
+      irods_tls_invalid_reason="ca.pem does not match ca.key"
+      return 1
+    fi
   fi
-  if [ "$regen" = 1 ]; then
-    log_section "iRODS dev TLS certs"
-    log_info "regenerating: ${why:-unknown}"
-    ensure_deps openssl || exit 1
-    "$SCRIPT_DIR/gen-irods-tls.sh" "$cert_dir"
-    log_ok "generated fresh iRODS dev TLS certs (CA rotated - TLS secrets and the CA-baked client images need a roll)"
-  else
+  for leaf in icat ires-hnas-um ires-hnas-azm garage1 garage2; do
+    if ! openssl verify -CAfile "$dir/ca.pem" "$dir/$leaf.crt" >/dev/null 2>&1; then
+      irods_tls_invalid_reason="$leaf.crt does not chain to ca.pem"
+      return 1
+    fi
+    if ! openssl x509 -in "$dir/$leaf.crt" -noout -pubkey 2>/dev/null \
+         | cmp -s - <(openssl pkey -in "$dir/$leaf.key" -pubout 2>/dev/null); then
+      irods_tls_invalid_reason="$leaf.crt does not match $leaf.key"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Bootstrap irods/k8s-ssl-certs/ from the existing minikube cluster secrets
+# when running in a clean workspace (e.g. Jenkins) so the CA is preserved
+# instead of rotated out from under running pods. Refuses to read if kubectl
+# does not point at the expected minikube context.
+restore_irods_tls_from_cluster() {
+  local cert_dir="$1"
+  command -v kubectl >/dev/null 2>&1 || return 1
+  command -v openssl >/dev/null 2>&1 || return 1
+
+  local expected_context=${MINIKUBE_PROFILE:-minikube}
+  local current_context
+  current_context=$(kubectl config current-context 2>/dev/null || true)
+  [ "$current_context" = "$expected_context" ] || return 1
+  kubectl -n irods get secret icat-tls >/dev/null 2>&1 || return 1
+
+  local stage
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/dhdev-tls-restore.XXXXXX")
+
+  _extract_secret_file() {
+    local secret="$1" key="$2" dest="$3" mode="$4" val
+    val=$(kubectl -n irods get secret "$secret" \
+      -o go-template="{{index .data \"$key\"}}" 2>/dev/null || true)
+    if [ -z "$val" ] || [ "$val" = "<no value>" ]; then
+      return 1
+    fi
+    printf '%s' "$val" | base64 -d > "$stage/$dest" 2>/dev/null || return 1
+    chmod "$mode" "$stage/$dest"
+  }
+
+  local ok=1
+  _extract_secret_file icat-tls     test_only_dev_irods_dh_ca_cert.pem ca.pem           0644 || ok=0
+  _extract_secret_file icat-tls     dhparams.pem                       dhparams.pem     0644 || ok=0
+  _extract_secret_file icat-tls     icat.dh.local.crt                  icat.crt         0644 || ok=0
+  _extract_secret_file icat-tls     icat.dh.local.key                  icat.key         0600 || ok=0
+  _extract_secret_file ires-um-tls  ires-hnas-um.dh.local.crt          ires-hnas-um.crt 0644 || ok=0
+  _extract_secret_file ires-um-tls  ires-hnas-um.dh.local.key          ires-hnas-um.key 0600 || ok=0
+  _extract_secret_file ires-azm-tls ires-hnas-azm.dh.local.crt         ires-hnas-azm.crt 0644 || ok=0
+  _extract_secret_file ires-azm-tls ires-hnas-azm.dh.local.key         ires-hnas-azm.key 0600 || ok=0
+  _extract_secret_file garage1-tls  garage1.dh.local.crt               garage1.crt      0644 || ok=0
+  _extract_secret_file garage1-tls  garage1.dh.local.key               garage1.key      0600 || ok=0
+  _extract_secret_file garage2-tls  garage2.dh.local.crt               garage2.crt      0644 || ok=0
+  _extract_secret_file garage2-tls  garage2.dh.local.key               garage2.key      0600 || ok=0
+
+  if [ "$ok" = 1 ] && irods_tls_dir_is_valid "$stage"; then
+    mkdir -p "$cert_dir"
+    # Remove any leftover CA private key/serial that would not match the restored CA.
+    rm -f "$cert_dir/ca.key" "$cert_dir/ca.srl"
+    cp -a "$stage"/. "$cert_dir"/
+    rm -rf "$stage"
+    return 0
+  fi
+
+  rm -rf "$stage"
+  return 1
+}
+
+# Ensure the k8s dev iRODS TLS certs are present and consistent before
+# building images (which bake ca.pem into client images) or applying the
+# overlay. Order of preference:
+#   1. Reuse an existing valid local bundle in irods/k8s-ssl-certs/.
+#   2. Bootstrap from the existing minikube cluster secrets (preserves the CA
+#      on clean Jenkins workspaces so running pods do not need a CA rotation).
+#   3. Generate with gen-irods-tls.sh (reuses valid ca.key/ca.pem if present,
+#      otherwise issues a fresh CA and leaf set).
+ensure_irods_tls() {
+  local cert_dir=$REPO_ROOT/irods/k8s-ssl-certs
+  if irods_tls_dir_is_valid "$cert_dir"; then
     log_ok "iRODS dev TLS certs consistent - reusing"
+    return 0
   fi
+  local local_reason="${irods_tls_invalid_reason:-unknown}"
+  log_section "iRODS dev TLS certs"
+  if restore_irods_tls_from_cluster "$cert_dir"; then
+    log_ok "bootstrapped iRODS dev TLS certs from existing cluster secrets (CA preserved; local was: $local_reason)"
+    return 0
+  fi
+  log_info "regenerating: $local_reason"
+  ensure_deps openssl || exit 1
+  "$SCRIPT_DIR/gen-irods-tls.sh" "$cert_dir"
+  log_ok "generated iRODS dev TLS certs"
 }
 
 # minikube start's --cpus/--memory/--disk-size only apply when the profile
@@ -895,6 +988,9 @@ roll_irods_tls_workloads() {
     read -r ns wl <<< "$entry"
     if kubectl -n "$ns" get "$wl" >/dev/null 2>&1; then
       kubectl -n "$ns" rollout restart "$wl"
+      if [ "$phase" = servers ]; then
+        kubectl -n "$ns" rollout status "$wl" --timeout=2m || return 1
+      fi
     fi
   done
 }
@@ -928,8 +1024,6 @@ cmd_dev_up() {
     log_err "externals incomplete - fix the above (SURF credentials!) and re-run."
     exit 1
   fi
-
-  ensure_irods_tls
 
   log_section "minikube"
   check_minikube_size
@@ -1006,6 +1100,8 @@ cmd_dev_up() {
     log_err "kubectl context is '$current_context', expected '$expected_context'; refusing to apply dev resources."
     exit 1
   fi
+
+  ensure_irods_tls
 
   log_section "minikube storage provisioner"
   minikube addons enable storage-provisioner

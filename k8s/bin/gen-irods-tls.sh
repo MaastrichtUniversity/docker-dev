@@ -3,12 +3,11 @@
 # irods/*/test-dev-ssl-certs for the compose stack) into irods/k8s-ssl-certs/.
 #
 # The CA and the leaves are local material (ca.pem, ca.key and the leaves
-# are gitignored). Every run issues a FRESH CA key pair and re-signs every
-# leaf - an existing pair is never reused. That also heals a stale ca.pem
-# (e.g. the committed compose-era file restored by a git checkout, which
-# breaks every leaf chain: clients fail the handshake with 'tlsv1 alert
-# unknown ca'). NOTE: the CA rotates on every run, so after regenerating
-# the TLS secrets and the client images (which bake ca.pem) need a roll.
+# are gitignored). If a valid, matching ca.key + ca.pem pair already exists
+# (with the X509_STRICT CA extensions Python >= 3.10 requires), it is reused
+# so leaf re-signing does not rotate the CA out from under running pods. Pass
+# --rotate-ca to force a brand-new CA key pair (in which case TLS secrets and
+# CA-baked client images must be rolled).
 #
 # SANs are the k8s Service FQDNs the pods actually use now (the old
 # .dh.local names no longer resolve; see k8s/dh-local-worklist.md):
@@ -22,27 +21,48 @@
 # (e.g. icat.dh.local.crt) so ENV_IRODS_SSL_CERT/KEY and the garage nginx
 # confs need no changes - only the SAN/CN matters.
 #
-# Usage: k8s/bin/gen-irods-tls.sh [output-dir]   (default: irods/k8s-ssl-certs)
+# Usage: k8s/bin/gen-irods-tls.sh [--rotate-ca] [output-dir]   (default: irods/k8s-ssl-certs)
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+ROTATE_CA=0
+if [[ "${1:-}" == "--rotate-ca" ]]; then
+    ROTATE_CA=1
+    shift
+fi
 OUT="${1:-irods/k8s-ssl-certs}"
 mkdir -p "$OUT"
 
 CA_SUBJ="/O=DataHub Maastricht/OU=k8s-dev/CN=DataHub k8s dev test CA"
 
-echo "INFO: generating a fresh CA key pair (any existing pair is replaced)"
-openssl genrsa -out "$OUT/ca.key" 2048
-# keyUsage is REQUIRED: Python >= 3.10 default SSL contexts enable
-# X509_STRICT, which rejects CA certs without keyCertSign, and a full
-# chain check requires the CA to carry a subjectKeyIdentifier and the
-# leaves an authorityKeyIdentifier ('Missing Authority Key Identifier').
-openssl req -x509 -new -nodes -key "$OUT/ca.key" -sha256 -days 3650 \
-    -subj "$CA_SUBJ" \
-    -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" \
-    -addext "subjectKeyIdentifier=hash" \
-    -out "$OUT/ca.pem"
+ca_is_reusable() {
+    [[ "$ROTATE_CA" == 0 && -s "$OUT/ca.key" && -s "$OUT/ca.pem" ]] || return 1
+    openssl x509 -in "$OUT/ca.pem" -noout -pubkey 2>/dev/null \
+        | cmp -s - <(openssl pkey -in "$OUT/ca.key" -pubout 2>/dev/null) || return 1
+    local text
+    text=$(openssl x509 -in "$OUT/ca.pem" -noout -text 2>/dev/null) || return 1
+    grep -q "CA:TRUE" <<<"$text" \
+        && grep -q "Certificate Sign" <<<"$text" \
+        && grep -q "Subject Key Identifier" <<<"$text"
+}
+
+if ca_is_reusable; then
+    echo "INFO: reusing existing CA ($OUT/ca.pem)"
+else
+    echo "INFO: generating a fresh CA key pair (any existing pair is replaced)"
+    openssl genrsa -out "$OUT/ca.key" 2048
+    chmod 0600 "$OUT/ca.key"
+    # keyUsage is REQUIRED: Python >= 3.10 default SSL contexts enable
+    # X509_STRICT, which rejects CA certs without keyCertSign, and a full
+    # chain check requires the CA to carry a subjectKeyIdentifier and the
+    # leaves an authorityKeyIdentifier ('Missing Authority Key Identifier').
+    openssl req -x509 -new -nodes -key "$OUT/ca.key" -sha256 -days 3650 \
+        -subj "$CA_SUBJ" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -addext "subjectKeyIdentifier=hash" \
+        -out "$OUT/ca.pem"
+fi
 
 if [[ ! -f "$OUT/dhparams.pem" ]]; then
     echo "INFO: generating DH params (may take a minute)"

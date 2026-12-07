@@ -115,13 +115,20 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-          # /dh_is_ready.sh (in image) passes once at least one sync run completed;
-          # generous failureThreshold so a slow iRODS/LDAP round doesn't kill it
-          livenessProbe:
+          # /dh_is_ready.sh (in image) passes once at least one sync run completed.
+          # Separate startupProbe from livenessProbe and keep timeouts/windows
+          # generous so a slow initial or periodic iRODS/LDAP round doesn't kill it.
+          startupProbe:
             exec:
               command: ["/dh_is_ready.sh"]
             periodSeconds: 30
-            timeoutSeconds: 15
+            timeoutSeconds: 30
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["/dh_is_ready.sh"]
+            periodSeconds: 60
+            timeoutSeconds: 30
             failureThreshold: 10
       volumes:
         - name: kube-api-access
