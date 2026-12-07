@@ -854,7 +854,7 @@ roll_irods_after_bootstrap() {
     tick=$(( tick + 1 ))
     sleep 15
   done
-  log_ok "iRODS bootstrap finished - rolling icat/ires-hnas with the new secret"
+  log_ok "iRODS bootstrap finished - rolling icat/ires-hnas ($reason)"
   for s in "${sts[@]}"; do
     kubectl -n irods rollout restart "statefulset/$s" || return 1
     kubectl -n irods rollout status "statefulset/$s" --timeout=20m || {
@@ -863,6 +863,40 @@ roll_irods_after_bootstrap() {
     }
   done
   log_ok "icat/ires-hnas rolled"
+}
+
+# Roll non-iRODS workloads that serve or trust the iRODS dev TLS CA when
+# icat-tls rotates:
+#   servers: garage1-s3-tls / garage2-s3-tls (nginx caches certs in memory)
+#   clients: CA-baked client deployments (pick up rebuilt images with the new
+#            k8s_irods_ca.crt after icat is serving the new cert).
+roll_irods_tls_workloads() {
+  local phase="$1"
+  local -a targets=()
+  case "$phase" in
+    servers)
+      targets=(
+        "irods deploy/garage1-s3-tls"
+        "irods deploy/garage2-s3-tls"
+      )
+      ;;
+    clients)
+      targets=(
+        "irods deploy/sram-sync"
+        "external deploy/mdr"
+        "external deploy/davrods"
+        "external deploy/davrods-upload"
+        "internal deploy/admin-tools-backend"
+      )
+      ;;
+  esac
+  local entry ns wl
+  for entry in "${targets[@]}"; do
+    read -r ns wl <<< "$entry"
+    if kubectl -n "$ns" get "$wl" >/dev/null 2>&1; then
+      kubectl -n "$ns" rollout restart "$wl"
+    fi
+  done
 }
 
 cmd_dev_up() {
@@ -1029,6 +1063,22 @@ cmd_dev_up() {
     exit 1
   fi
 
+  # Also compare the iRODS dev CA against the in-cluster icat-tls secret before
+  # applying. In a fresh workspace (e.g. Jenkins) irods/k8s-ssl-certs/ is
+  # gitignored, so ensure_irods_tls generates a new CA; without rolling icat,
+  # ires-hnas, garage TLS proxies, and CA-baked clients, pods end up split
+  # across two CAs and TLS handshakes fail with self-signed cert errors.
+  local irods_ca_desired_b64="" irods_ca_current_b64="" irods_tls_rotated=0
+  if [ -f "$REPO_ROOT/irods/k8s-ssl-certs/ca.pem" ]; then
+    irods_ca_desired_b64=$(base64 < "$REPO_ROOT/irods/k8s-ssl-certs/ca.pem" | tr -d '\n')
+    irods_ca_current_b64=$(kubectl -n irods get secret icat-tls \
+      -o go-template='{{index .data "test_only_dev_irods_dh_ca_cert.pem"}}' 2>/dev/null || true)
+    if [ -n "$irods_ca_current_b64" ] && [ "$irods_ca_current_b64" != "<no value>" ] \
+       && [ "$irods_ca_current_b64" != "$irods_ca_desired_b64" ]; then
+      irods_tls_rotated=1
+    fi
+  fi
+
   if [ "$deploy_profile" = minimal ]; then
     # workloads (and their Services) that only the 'full' profile needs
     # carry the label datahub.dh/profile=full
@@ -1043,13 +1093,17 @@ cmd_dev_up() {
 
   if [ "${dev_overlay_injected:-0}" = 1 ]; then
     # env is snapshotted into pods at start - roll the consumers so the
-    # injected secrets take effect.
+    # injected secrets take effect. When the iRODS CA also rotated, mdr and
+    # admin-tools-backend are rolled once below after icat comes up with the
+    # new cert.
     log_section "rolling workloads with injected secrets"
-    local -a roll_targets=(
-      "internal deploy/admin-tools-backend"
-      "public deploy/help-center-backend"
-      "external deploy/mdr"
-    )
+    local -a roll_targets=("public deploy/help-center-backend")
+    if [ "$irods_tls_rotated" = 0 ]; then
+      roll_targets+=(
+        "internal deploy/admin-tools-backend"
+        "external deploy/mdr"
+      )
+    fi
     local entry ns wl
     for entry in "${roll_targets[@]}"; do
       read -r ns wl <<< "$entry"
@@ -1059,13 +1113,38 @@ cmd_dev_up() {
     done
   fi
 
-  # icat/ires-hnas take the same secret but cannot be rolled mid-bootstrap.
+  if [ "$irods_tls_rotated" = 1 ]; then
+    log_section "rolling garage S3 TLS proxies (iRODS CA rotated)"
+    roll_irods_tls_workloads servers
+  fi
+
+  # icat/ires-hnas take the same secret and TLS certs but cannot be rolled mid-bootstrap.
+  local irods_cfg_changed=0 irods_roll_reason=""
   if [ -n "$irods_cfg_current_b64" ] && [ "$irods_cfg_current_b64" != "$irods_cfg_desired_b64" ]; then
-    roll_irods_after_bootstrap "the iRODS secret changed" || exit 1
+    irods_cfg_changed=1
+  fi
+  if [ "$irods_cfg_changed" = 1 ] && [ "$irods_tls_rotated" = 1 ]; then
+    irods_roll_reason="the iRODS secret and TLS CA changed"
+  elif [ "$irods_tls_rotated" = 1 ]; then
+    irods_roll_reason="the iRODS TLS CA rotated"
+  elif [ "$irods_cfg_changed" = 1 ]; then
+    irods_roll_reason="the iRODS secret changed"
+  fi
+
+  if [ -n "$irods_roll_reason" ]; then
+    roll_irods_after_bootstrap "$irods_roll_reason" || exit 1
   elif [ "$irods_first_boot" = 1 ]; then
-    log_ok "first boot - icat/ires-hnas start with the injected secret, no iRODS roll needed"
+    log_ok "first boot - icat/ires-hnas start with the injected secret and current TLS certs, no iRODS roll needed"
   else
-    log_ok "irods-secrets-cfg unchanged - icat/ires-hnas already run with the current secret, no iRODS roll needed"
+    log_ok "irods-secrets-cfg and icat-tls unchanged - icat/ires-hnas already current, no iRODS roll needed"
+  fi
+
+  if [ "$irods_tls_rotated" = 1 ]; then
+    if [ "$do_build" = 0 ]; then
+      log_warn "iRODS CA rotated with --no-build: client images still carry the old baked CA; run '$0 build' so clients trust the new CA."
+    fi
+    log_section "rolling CA-baked client workloads (iRODS CA rotated)"
+    roll_irods_tls_workloads clients
   fi
 
   log_section "waiting for PVCs to bind (standard)"
