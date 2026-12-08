@@ -931,13 +931,13 @@
       "id": "873aae43-70a5-4513-bfab-bdd3c607a9b5",
       "clientId": "security-admin-console",
       "name": "${client_security-admin-console}",
-      "baseUrl": "/auth/admin/django/console/index.html",
+      "baseUrl": "/admin/django/console/index.html",
       "surrogateAuthRequired": false,
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "**********",
       "redirectUris": [
-        "/auth/admin/django/console/*"
+        "/admin/django/console/*"
       ],
       "webOrigins": [
         
@@ -1039,7 +1039,7 @@
       "id": "960870f5-7a2d-44a6-8e15-5860e32ac90c",
       "clientId": "account",
       "name": "${client_account}",
-      "baseUrl": "/auth/realms/django/account",
+      "baseUrl": "/realms/django/account",
       "surrogateAuthRequired": false,
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
@@ -1049,7 +1049,7 @@
         "view-profile"
       ],
       "redirectUris": [
-        "/auth/realms/django/account/*"
+        "/realms/django/account/*"
       ],
       "webOrigins": [
         

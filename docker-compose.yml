@@ -82,7 +82,6 @@ services:
       VIRTUAL_PORT: 8080
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
-      KC_HTTP_RELATIVE_PATH: /auth
       RIT_ENV: ${RIT_ENV}
       LDAP_ADMIN_PASSWORD: "admin"
     volumes:

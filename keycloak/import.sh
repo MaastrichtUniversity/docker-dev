@@ -30,7 +30,7 @@ echo $RIT_ENV
 
 echo "Login"
 
-retry 10 "$kcadm" config credentials --server http://localhost:8080/auth --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
+retry 10 "$kcadm" config credentials --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
 
 echo "Disable SSL"
 # Disable SSL for DEV
