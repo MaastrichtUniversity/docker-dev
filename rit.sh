@@ -155,6 +155,56 @@ run_mock(){
     esac
 }
 
+
+
+# DUPLICATE
+# TO run the new MDR backend and frontend on the dev irods environment
+run_new_mdr(){
+    local action=${1:-up} proxy_state
+    if [[ $# -gt 1 ]]; then
+      echo "Usage: ./rit.sh new-mdr [backend|off]" >&2
+      return 2
+    fi
+    local -a compose=(docker compose -f docker-compose.yml -f docker-compose-irods.yml)
+    case "$action" in
+      up)
+        proxy_state=$(docker inspect --format '{{.State.Running}}' common-proxy-1 2>/dev/null || true)
+        if [[ "$proxy_state" != true ]]; then
+          (cd ../docker-common && ./rit.sh up -d proxy) || return $?
+        fi
+        # Shared authentication is retained;
+        "${compose[@]}" up -d --build --wait --wait-timeout 300 keycloak ldap mdr-backend || {
+          "${compose[@]}" logs --tail 40 keycloak >&2
+          return 1
+        }
+        "${compose[@]}" up -d --build --wait --wait-timeout 300 mdr-frontend || {
+          "${compose[@]}" logs --tail 40 mdr-frontend >&2
+          return 1
+        }
+        echo "New MDR: http://app.mdr.${RIT_ENV}.dh.unimaas.nl"
+        echo "Users: dlinssen (administrator), minimalist (contributor)"
+        echo "Password: existing Keycloak fixture password (default foobar)."
+        ;;
+      restart)
+        "${compose[@]}" stop mdr-backend mdr-frontend || return $?
+        "${compose[@]}" rm -f mdr-backend mdr-frontend || return $?
+        "${compose[@]}" up -d --build --wait --wait-timeout 300 mdr-backend mdr-frontend || return $?
+        echo "MDR:     http://app.mdr.${RIT_ENV}.dh.unimaas.nl"
+        echo "MDR API: http://app.mdr.${RIT_ENV}.dh.unimaas.nl/api/docs"
+        ;;
+      down)
+        "${compose[@]}" stop mdr-backend mdr-frontend || return $?
+        "${compose[@]}" rm -f mdr-backend mdr-frontend || return $?
+        ;;
+      backend)
+        echo "Dev iRODS:"
+        echo "./rit.sh stack backend build"
+        echo "./rit.sh stack backend up"
+        ;;
+      *) echo "Usage: ./rit.sh new-mdr [backend|restart|down]" >&2; return 2 ;;
+    esac
+}
+
 # specify externals for this project
 externals="externals/irods-helper-cmd https://github.com/MaastrichtUniversity/irods-helper-cmd.git
 externals/irods-ruleset https://github.com/MaastrichtUniversity/irods-ruleset.git
@@ -291,6 +341,11 @@ if [[ "$1" == "mock" ]]; then
     exit $?
 fi
 
+if [[ "$1" == "new-mdr" ]]; then
+    run_new_mdr "${@:2}"
+    exit $?
+fi
+
 if [[ $1 == "stack" ]]; then
    if [[ $2 == "minimal" ]]; then
      if [[ $3 == "up" ]]; then
@@ -396,4 +451,5 @@ cat irods.secrets.cfg >> .env_with_secrets
 # Assuming docker-compose is available in the PATH
 log $DBG "$0 [docker compose \"$ARGS\"]"
 
+#docker compose --env-file .env_with_secrets -f docker-compose.yml -f docker-compose-irods.yml --profile full $ARGS
 docker compose --env-file .env_with_secrets -f docker-compose.yml -f docker-compose-irods.yml -f docker-compose-mock.yml --profile full $ARGS
