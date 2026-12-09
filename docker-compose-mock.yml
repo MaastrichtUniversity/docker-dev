@@ -56,7 +56,7 @@ services:
       start_period: 3s
   mdr-frontend:
     build:
-      context: externals/dh-mdr/poc/frontend
+      context: externals/dh-mdr/poc/vite.demo.frontend
       dockerfile: Dockerfile
     image: ${ENV_REGISTRY_HOST}/docker-dev/dh-mdr-frontend:dev
     environment:
