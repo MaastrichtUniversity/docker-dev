@@ -1,5 +1,7 @@
 #!/bin/bash
-set -e
+set -eo pipefail
+
+kcadm=/opt/keycloak/bin/kcadm.sh
 
 function retry {
   local retries=$1
@@ -22,17 +24,17 @@ function retry {
 }
 
 echo "Starting import"
-echo "starting" > /var/run/dh_import_state
+echo "starting" > /tmp/dh_import_state
 
 echo $RIT_ENV
 
 echo "Login"
 
-retry 10 /opt/jboss/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080/auth --realm master --user "$KEYCLOAK_USER" --password "$KEYCLOAK_PASSWORD"
+retry 10 "$kcadm" config credentials --server http://localhost:8080/auth --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
 
 echo "Disable SSL"
 # Disable SSL for DEV
-/opt/jboss/keycloak/bin/kcadm.sh update realms/master -s sslRequired=NONE
+"$kcadm" update realms/master -s sslRequired=NONE
 
 echo "Set the correct DEV envonment"
 # Set the correct DEV envonment
@@ -44,14 +46,14 @@ sed 's/\*\*\*\*\*\*\*\*\*\*/'"$LDAP_ADMIN_PASSWORD"'/g'  /tmp/realm-export_env.j
 
 
 # If django realm does not yet exist load it from config
-if ! $(/opt/jboss/keycloak/bin/kcadm.sh get realms | grep -q "django");
+if ! "$kcadm" get realms/django >/dev/null;
 then
   echo "Import Django realm"
-  /opt/jboss/keycloak/bin/kcadm.sh create realms -f /tmp/realm-export_env_pw.json
+  "$kcadm" create realms -f /tmp/realm-export_env_pw.json
 fi
 
 echo "Full Sync LDAP"
-/opt/jboss/keycloak/bin/kcadm.sh create user-storage/10d55377-d139-4865-bd3e-1375ea079925/sync?action=triggerFullSync -r django
+"$kcadm" create 'user-storage/10d55377-d139-4865-bd3e-1375ea079925/sync?action=triggerFullSync' -r django
 
 echo "Setting password for Users"
 usersJSON=$(cat /tmp/users.json | jq -c '.')
@@ -59,10 +61,10 @@ usersJSON=$(cat /tmp/users.json | jq -c '.')
 
 echo $usersJSON | jq  -r -c '.[]'  | while read userJSON; do
   userID=$(echo $userJSON | jq -r -c '.userName' )
-  if (/opt/jboss/keycloak/bin/kcadm.sh get users -r django -q username="${userID}" | grep -q "id");
+  if "$kcadm" get users -r django -q username="${userID}" -q exact=true --fields id | jq -e 'length == 1' >/dev/null;
   then
      echo "Setting password for ${userID}"
-     /opt/jboss/keycloak/bin/kcadm.sh set-password -r django --username ${userID} --new-password 'foobar'
+     "$kcadm" set-password -r django --username "${userID}" --new-password 'foobar'
   else
       echo "User not found, check make sure ldap and users.json match"
       exit 1
@@ -70,10 +72,10 @@ echo $usersJSON | jq  -r -c '.[]'  | while read userJSON; do
 done
 
 echo "Full Sync LDAP"
-/opt/jboss/keycloak/bin/kcadm.sh create user-storage/10d55377-d139-4865-bd3e-1375ea079925/sync?action=triggerFullSync -r django
+"$kcadm" create 'user-storage/10d55377-d139-4865-bd3e-1375ea079925/sync?action=triggerFullSync' -r django
 
 echo "Done syncing LDAP"
 
 # We use this as a quick way of doing (poor man's) orchestration
 # See dh_is_ready.sh
-echo "completed" > /var/run/dh_import_state
+echo "completed" > /tmp/dh_import_state

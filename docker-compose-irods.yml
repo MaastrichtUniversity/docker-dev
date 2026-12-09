@@ -328,7 +328,7 @@ services:
       - dh_default
 
   garage1-s3-tls:
-    image: nginx:alpine
+    image: nginx:alpine-slim
     depends_on:
       garage-init:
         condition: service_completed_successfully
@@ -343,7 +343,7 @@ services:
           - garage1.dh.local
 
   garage2-s3-tls:
-    image: nginx:alpine
+    image: nginx:alpine-slim
     depends_on:
       garage-init:
         condition: service_completed_successfully
