@@ -162,7 +162,7 @@ run_mock(){
 run_new_mdr(){
     local action=${1:-up} proxy_state
     if [[ $# -gt 1 ]]; then
-      echo "Usage: ./rit.sh new-mdr [backend|off]" >&2
+      echo "Usage: ./rit.sh new-mdr [backend|restart|down]]" >&2
       return 2
     fi
     local -a compose=(docker compose -f docker-compose.yml -f docker-compose-irods.yml)
