@@ -319,6 +319,9 @@ services:
       # REACT_APP_CAPTCHA_SITE_KEY
       - irods.secrets.cfg
     image: ${ENV_REGISTRY_HOST}/docker-dev/help-center:${ENV_TAG}
+    depends_on:
+      help-center-backend:
+        condition: service_started
     environment:
       LOGSPOUT: ignore
       VIRTUAL_HOST: help.mdr.${RIT_ENV}.dh.unimaas.nl
