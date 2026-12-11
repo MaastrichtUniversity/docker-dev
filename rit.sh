@@ -190,7 +190,7 @@ run_new_mdr(){
         "${compose[@]}" rm -f mdr-backend mdr-frontend || return $?
         "${compose[@]}" up -d --build --wait --wait-timeout 300 mdr-backend mdr-frontend || return $?
         echo "MDR:     http://app.mdr.${RIT_ENV}.dh.unimaas.nl"
-        echo "MDR API: http://app.mdr.${RIT_ENV}.dh.unimaas.nl/api/docs"
+        echo "MDR API: http://app.mdr.${RIT_ENV}.dh.unimaas.nl/docs"
         ;;
       down)
         "${compose[@]}" stop mdr-backend mdr-frontend || return $?
