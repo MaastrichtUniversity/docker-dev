@@ -21,7 +21,7 @@ services:
       # If you want to use the irods-rule-wrapper code provided by the "ENV_RULE_WRAPPER_VERSION" variable in the .env file of this repository,
       # comment the following line.
       - ./externals/irods-rule-wrapper:/opt/src/irods-rule-wrapper
-      - ./externals/dh-python-irods-utils/dhpythonirodsutils:/usr/local/lib/python3.11/site-packages/dhpythonirodsutils
+      - ./externals/dh-python-irods-utils/dhpythonirodsutils:/usr/local/lib/python3.14/site-packages/dhpythonirodsutils
     profiles: ["frontend", "minimal", "full"]
     networks:
       dh_default:
@@ -319,6 +319,9 @@ services:
       # REACT_APP_CAPTCHA_SITE_KEY
       - irods.secrets.cfg
     image: ${ENV_REGISTRY_HOST}/docker-dev/help-center:${ENV_TAG}
+    depends_on:
+      help-center-backend:
+        condition: service_started
     environment:
       LOGSPOUT: ignore
       VIRTUAL_HOST: help.mdr.${RIT_ENV}.dh.unimaas.nl
